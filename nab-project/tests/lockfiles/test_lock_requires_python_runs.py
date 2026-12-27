@@ -6,11 +6,15 @@ import sys
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from types import FrameType
+from typing import SupportsIndex
+from unittest.mock import PropertyMock, patch
 
 import pytest
 
+from nab_project._compat import override
 from nab_project.lockfile import builder
 from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.metadata import validate_specifier_versions
 from nab_provider.testing import make_sdist, make_wheel
 
 
@@ -28,7 +32,7 @@ def _files(values: tuple[str | None, ...]) -> list[WheelFile | SdistFile]:
 def _validation_calls() -> Generator[list[str], None, None]:
     """Observe the real validator without replacing its implementation."""
     calls: list[str] = []
-    code = builder.validate_specifier_versions.__code__
+    code = validate_specifier_versions.__code__
     previous = sys.getprofile()
 
     def observe(frame: FrameType, event: str, _value: object) -> None:
@@ -85,24 +89,10 @@ def test_validation_reuse_stays_with_one_call() -> None:
 
 
 def test_record_property_reads_keep_their_original_order() -> None:
-    reads: list[str] = []
-    responses = (">=3.8", ">=3.9", ">=3.10") * 2
-    remaining = iter(responses)
-
     class ReadingWheel(WheelFile):
         __slots__ = ()
 
-        @property
-        def requires_python(self) -> str:
-            value = next(remaining)
-            reads.append(value)
-            return value
-
-        @requires_python.setter
-        def requires_python(self, _value: str | None) -> None:
-            """Supply scripted reads independently of the constructor input."""
-
-    file = ReadingWheel(
+    wheel = ReadingWheel(
         "demo-1.0-py3-none-any.whl",
         url="https://example.test/demo.whl",
         version="1.0",
@@ -110,9 +100,14 @@ def test_record_property_reads_keep_their_original_order() -> None:
         has_metadata=False,
         upload_time=None,
     )
+    responses = (">=3.8", ">=3.9", ">=3.10") * 2
+    reads = PropertyMock(side_effect=responses)
 
-    assert builder._common_requires_python((file, file)) == ">=3.10"
-    assert tuple(reads) == responses
+    with patch.object(ReadingWheel, "requires_python", reads):
+        result = builder._common_requires_python((wheel, wheel))
+
+    assert result == ">=3.10"
+    assert reads.call_count == len(responses)
 
 
 @pytest.mark.parametrize("ordinary_second", [False, True])
@@ -120,9 +115,11 @@ def test_str_subclass_equality_cannot_replace_validation(ordinary_second: bool) 
     class EqualText(str):
         __slots__ = ()
 
+        @override
         def __eq__(self, _other: object) -> bool:
             return True
 
+        @override
         def __hash__(self) -> int:
             return hash("invalid")
 
@@ -139,7 +136,10 @@ def test_str_subclass_split_is_evaluated_for_each_record() -> None:
     class ChangingSplit(str):
         __slots__ = ()
 
-        def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
+        @override
+        def split(
+            self, sep: str | None = None, maxsplit: SupportsIndex = -1
+        ) -> list[str]:
             return next(segments)
 
     raw = ChangingSplit(">=3.12")

@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-import tomli
 from packaging.markers import Marker
 
+from nab_project import toml_io
 from nab_project.lockfile.errors import LockValidationError
 from nab_project.lockfile.groups import BASE_MEMBER
 from nab_project.lockfile.model import (
@@ -28,9 +28,12 @@ from nab_provider.targets.selectors import (
     environment_declaration,
 )
 from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.lockfiles import named_packages, only_table, string, table
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from nab_test_support.lockfiles import Table
 
 _DIGEST = (("sha256", "ab" * 32),)
 
@@ -127,8 +130,8 @@ def test_poetry_qualified_sources_and_optional_selections(tmp_path: Path) -> Non
         import_tool_settings=True,
     )
     text = output.read_text()
-    document = tomli.loads(text)
-    packages = {p["name"]: p for p in document["package"]}
+    document = toml_io.loads(text)
+    packages = named_packages(document, "package")
 
     assert 'files = [\n    { file = "dep-1-py3-none-any.whl", ' in text
     assert "[package.source]" in text
@@ -141,15 +144,16 @@ def test_poetry_qualified_sources_and_optional_selections(tmp_path: Path) -> Non
     assert not packages["dep"]["optional"]
 
     assert packages["archive"]["optional"]
-    assert packages["archive"]["markers"]["main"] == 'extra == "fast"'
+    assert table(packages["archive"], "markers")["main"] == 'extra == "fast"'
     assert packages["archive"]["source"] == {
         "type": "url",
         "url": "https://example.org/archive.tar.gz",
     }
     assert document["extras"] == {"fast": ["archive"]}
 
-    assert packages["gitdep"]["source"]["resolved_reference"] == "b" * 40
-    assert packages["gitdep"]["source"]["subdirectory"] == "pkg"
+    source = table(packages["gitdep"], "source")
+    assert source["resolved_reference"] == "b" * 40
+    assert source["subdirectory"] == "pkg"
     assert packages["gitdep"]["groups"] == ["dev"]
 
     assert packages["app"]["source"] == {
@@ -173,7 +177,7 @@ def test_local_archive_uses_a_lock_relative_file_source(
     output.parent.mkdir()
 
     write_poetry_lock(lock, {}, project_dir=tmp_path, output_path=output)
-    (package,) = tomli.loads(output.read_text())["package"]
+    package = only_table(toml_io.load_path(output), "package")
 
     assert package["source"] == {"type": "file", "url": "../source files/demo-1.tar.gz"}
     assert package["files"] == [{"file": archive.name, "hash": "sha256:" + "ab" * 32}]
@@ -198,12 +202,11 @@ def test_poetry_registry_and_direct_files(tmp_path: Path) -> None:
     )
     target = ResolveTarget.for_host()
 
-    def lock(pin: IndexPin) -> dict:
+    def lock(pin: IndexPin) -> Table:
         """Render one release against the project's configured package sources."""
         inputs = LockInput(targets={target.label: TargetLock(target, {pin.name: pin})})
-        return tomli.loads(write_poetry_lock(inputs, {}, project_dir=tmp_path))[
-            "package"
-        ][0]
+        text = write_poetry_lock(inputs, {}, project_dir=tmp_path)
+        return only_table(toml_io.loads(text), "package")
 
     assert "source" not in lock(
         IndexPin("demo", "1", "https://pypi.org/simple/", wheels=(wheel,))
@@ -261,18 +264,21 @@ def test_invalid_poetry_vcs_sources(
         ),
     ],
 )
-def test_freshness_matches_poetry(project: dict, expected: str, tmp_path: Path) -> None:
+def test_freshness_matches_poetry(
+    project: Table, expected: str, tmp_path: Path
+) -> None:
     # Poetry 2.5.2 uses a different hash input when only legacy declarations exist.
     target = ResolveTarget.for_host()
     pin = LocalPin("demo", "1", str(tmp_path / "demo"))
     value = LockInput(targets={target.label: TargetLock(target, {"demo": pin})})
-    doc = tomli.loads(
+    doc = toml_io.loads(
         write_poetry_lock(
             value, project, project_dir=tmp_path, import_tool_settings=True
         )
     )
-    assert doc["metadata"]["content-hash"] == expected
-    assert doc["package"][0]["source"] == {"type": "directory", "url": "demo"}
+
+    assert table(doc, "metadata")["content-hash"] == expected
+    assert only_table(doc, "package")["source"] == {"type": "directory", "url": "demo"}
 
 
 def test_poetry_package_markers_respect_the_resolved_targets(tmp_path: Path) -> None:
@@ -294,8 +300,9 @@ def test_poetry_package_markers_respect_the_resolved_targets(tmp_path: Path) -> 
         ],
     )
 
-    (row,) = tomli.loads(write_poetry_lock(lock, {}, project_dir=tmp_path))["package"]
-    marker = Marker(row["markers"]["main"])
+    text = write_poetry_lock(lock, {}, project_dir=tmp_path)
+    row = only_table(toml_io.loads(text), "package")
+    marker = Marker(string(table(row, "markers"), "main"))
 
     for target in targets:
         assert marker.evaluate(target.marker_env)

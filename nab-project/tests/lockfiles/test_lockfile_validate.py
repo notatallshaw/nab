@@ -738,7 +738,12 @@ def locked(
     constraints: Iterable[str] = (),
 ) -> LockDisqualification | None:
     """Run the locked check with a parsed lock supplied at the file boundary."""
-    monkeypatch.setattr(validate, "read_committed_pylock", lambda _path: committed)
+
+    def read(path: Path) -> Pylock:
+        assert path == Path("pylock.toml")
+        return committed
+
+    monkeypatch.setattr(validate, "read_committed_pylock", read)
     return validate.check_locked(
         Path("pylock.toml"),
         requires_python=None,

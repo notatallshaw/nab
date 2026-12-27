@@ -7,31 +7,16 @@ import itertools
 import logging
 import random
 import re
-import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager
+from dataclasses import InitVar, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import pytest
-
-from nab_candidates.records import replace_record
-from nab_provider.errors import IndexAccessError
-from nab_provider.policy import MetadataPolicy
-from nab_provider.targets.environment import marker_environment
-from nab_test_support import get_int_max_str_digits
-
-from ..lock_artifacts import make_sdist_artifact, make_wheel_artifact
-from ..simple_index import read_listing
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[no-redef]
-
-from packaging.markers import Marker, default_environment
+from packaging.markers import Marker
 from packaging.pylock import (
     Package,
     PackageSdist,
@@ -42,8 +27,10 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from nab_candidates.records import replace_record
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import MarkerSet
+from nab_project import toml_io
 from nab_project.conflicts import (
     ConflictKind,
     ConflictMember,
@@ -104,9 +91,11 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
+from nab_provider.errors import IndexAccessError
 from nab_provider.index.config import IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.overrides import IndexOverride
+from nab_provider.policy import MetadataPolicy
 from nab_provider.provider import BuildPolicy, DistPolicy, Provider
 from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
@@ -114,6 +103,7 @@ from nab_provider.targets.boundaries import (
     micro_boundary_points,
     slices_from_points,
 )
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import (
     ResolveTarget,
 )
@@ -122,7 +112,35 @@ from nab_provider.targets.selectors import (
 )
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_metadata, make_sdist, make_wheel, pkg_override
+from nab_test_support import get_int_max_str_digits
 from nab_test_support.coordinator import make_coordinator
+from nab_test_support.lockfiles import (
+    nab_settings,
+    named_packages,
+    only_table,
+    string,
+    strings,
+    table,
+    tables,
+)
+
+from ..lock_artifacts import make_sdist_artifact, make_wheel_artifact
+from ..simple_index import read_listing
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from packaging.markers import Environment
+
+    from nab_provider.fetch_port import FetchPort
+    from nab_provider.overrides import PackageOverride
+    from nab_test_support.lockfiles import Table
+
+    class _LockWriter(Protocol):
+        def __call__(
+            self, lock_input: LockInput, *, output_path: Path | None = None
+        ) -> str: ...
+
 
 requires_int_limit = pytest.mark.skipif(
     get_int_max_str_digits() == 0, reason="requires an enabled integer conversion limit"
@@ -190,109 +208,70 @@ def _index_pin(
     )
 
 
+def _only_package(text: str, *keys: str) -> Table:
+    """Read the only package or one of its source tables before normalization."""
+    package = only_table(toml_io.loads(text), "packages")
+    return table(package, *keys)
+
+
 class TestSingleTarget:
     def test_index_pin_round_trips(self) -> None:
         text = write_lock(LockInput(targets=_one({"foo": _index_pin()})))
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+        package = only_table(data, "packages")
+
         assert data["lock-version"] == LOCK_VERSION
         assert data["created-by"] == "nab"
-        assert len(data["packages"]) == 1
-        package = data["packages"][0]
         assert package["name"] == "foo"
         assert package["version"] == "1.0"
         assert package["index"] == "pypi"
-        assert len(package["wheels"]) == 1
-        assert package["sdist"]["url"].endswith("foo-1.0.tar.gz")
+        assert len(tables(package, "wheels")) == 1
+        assert string(table(package, "sdist"), "url").endswith("foo-1.0.tar.gz")
 
     def test_local_pin_directory(self, tmp_path: Path) -> None:
-        src = tmp_path / "libs" / "foo"
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(src))}
-                )
-            ),
-            output_path=tmp_path / "pylock.toml",
-        )
-        data = tomllib.loads(text)
-        package = data["packages"][0]
-        # PEP 751: directory.path is relative to the lock file.
-        assert package["directory"]["path"] == "libs/foo"
+        pin = LocalPin("foo", "1.0", str(tmp_path / "libs/foo"))
+        lock = LockInput(targets=_one({"foo": pin}))
+        text = write_lock(lock, output_path=tmp_path / "pylock.toml")
+        package = _only_package(text)
+
+        assert table(package, "directory")["path"] == "libs/foo"
         assert "wheels" not in package
         assert "sdist" not in package
         # PEP 751: version omitted for directory sources (not deterministic).
         assert "version" not in package
 
-    def test_vcs_pin(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": VcsPin(
-                            name="foo",
-                            version="1.0",
-                            repo_url="https://github.com/x/y.git",
-                            bare_repo_url="https://github.com/x/y.git",
-                            commit_id="a" * 40,
-                            subdirectory="pkg",
-                        ),
-                    }
-                )
-            )
+    @pytest.mark.parametrize("vcs_type", ["git", "hg"])
+    def test_vcs_pin(self, vcs_type: str) -> None:
+        repo = "https://example.org/x/y"
+        pin = VcsPin(
+            "foo", "1.0", repo, repo, "a" * 40, subdirectory="pkg", vcs_type=vcs_type
         )
-        data = tomllib.loads(text)
-        package = data["packages"][0]
-        vcs = package["vcs"]
-        assert vcs["type"] == "git"
-        assert vcs["url"] == "https://github.com/x/y.git"
+        text = write_lock(LockInput(targets=_one({"foo": pin})))
+        package = _only_package(text)
+        vcs = table(package, "vcs")
+
+        assert vcs["type"] == vcs_type
+        assert vcs["url"] == repo
         assert vcs["commit-id"] == "a" * 40
         assert vcs["subdirectory"] == "pkg"
-        # PEP 751: version omitted for VCS sources (not deterministic).
+        assert "requested-revision" not in vcs
         assert "version" not in package
 
-    def test_vcs_pin_non_git_type(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": VcsPin(
-                            name="foo",
-                            version="1.0",
-                            repo_url="https://example.com/x/y",
-                            bare_repo_url="https://example.com/x/y",
-                            commit_id="a" * 40,
-                            vcs_type="hg",
-                        ),
-                    }
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["vcs"]["type"] == "hg"
-
     def test_archive_pin(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": ArchivePin(
-                            name="foo",
-                            version="1.0",
-                            url="https://ex.com/foo-1.0.tar.gz",
-                            hashes=(("sha256", "e" * 64),),
-                            subdirectory="pkg",
-                        ),
-                    }
-                )
-            )
+        pin = ArchivePin(
+            "foo",
+            "1.0",
+            "https://ex.com/foo-1.0.tar.gz",
+            (("sha256", "e" * 64),),
+            subdirectory="pkg",
         )
-        data = tomllib.loads(text)
-        package = data["packages"][0]
-        archive = package["archive"]
+        text = write_lock(LockInput(targets=_one({"foo": pin})))
+        package = _only_package(text)
+        archive = table(package, "archive")
+
         assert archive["url"] == "https://ex.com/foo-1.0.tar.gz"
         assert archive["hashes"] == {"sha256": "e" * 64}
         assert archive["subdirectory"] == "pkg"
-        # An archive is content-pinned, so unlike vcs/directory it keeps a version.
         assert package["version"] == "1.0"
 
     def test_archive_pin_requirements_line(self) -> None:
@@ -326,20 +305,11 @@ class TestSingleTarget:
         assert "subdirectory" not in text
 
     def test_multiple_packages_sorted_by_name(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": _index_pin("foo"),
-                        "bar": _index_pin("bar"),
-                        "baz": _index_pin("baz"),
-                    }
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        names = [p["name"] for p in data["packages"]]
-        assert names == ["bar", "baz", "foo"]
+        pins = {name: _index_pin(name) for name in ("foo", "bar", "baz")}
+        text = write_lock(LockInput(targets=_one(pins)))
+        packages = tables(toml_io.loads(text), "packages")
+
+        assert [p["name"] for p in packages] == ["bar", "baz", "foo"]
 
     def test_writes_to_file(self, tmp_path: Path) -> None:
         out = tmp_path / "pylock.toml"
@@ -353,8 +323,9 @@ class TestSingleTarget:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()}), extras=("My-Extra",))
         )
-        data = tomllib.loads(text)
-        assert "my-extra" in data["extras"]
+        data = toml_io.loads(text)
+
+        assert "my-extra" in strings(data, "extras")
 
     def test_extras_sorted_and_deduplicated(self) -> None:
         """The array records which extras were selected, not how they were typed."""
@@ -364,45 +335,55 @@ class TestSingleTarget:
                 extras=("xb", "My_Extra", "my-extra"),
             )
         )
-        assert tomllib.loads(text)["extras"] == ["my-extra", "xb"]
+
+        assert toml_io.loads(text)["extras"] == ["my-extra", "xb"]
 
     def test_canonicalises_package_name(self) -> None:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin(name="Foo_Bar")})),
         )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["name"] == "foo-bar"
+
+        assert _only_package(text)["name"] == "foo-bar"
+
+
+def _lock_by_python(*selections: tuple[str, PinShape | None]) -> str:
+    """Write one package across Python versions, retaining targets that omit it."""
+    targets = {}
+    for python, pin in selections:
+        target = _target(python)
+        pins = {} if pin is None else {pin.name: pin}
+        targets[target.label] = TargetLock(target, pins)
+
+    return write_lock(LockInput(targets=targets))
+
+
+def _version_markers(text: str) -> dict[str, str]:
+    """Keep the exact marker text for every emitted release of one package."""
+    packages = tables(toml_io.loads(text), "packages")
+    markers = {string(row, "version"): string(row, "marker") for row in packages}
+    assert len(markers) == len(packages)
+    return markers
 
 
 class TestPerTargetMarkerSimplification:
-    def test_all_targets_agree_no_marker(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {"foo": _index_pin(version="1.0")}),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        assert "marker" not in data["packages"][0]
+    @pytest.mark.parametrize(
+        "versions", [("3.10", "3.11"), ("3.10", "3.11", "3.12", "3.13")]
+    )
+    def test_all_targets_agree_no_marker(self, versions: tuple[str, ...]) -> None:
+        text = _lock_by_python(*((version, _index_pin()) for version in versions))
+
+        assert "marker" not in _only_package(text)
 
     def test_diverging_pins_get_markers(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {"foo": _index_pin(version="2.0")}),
-                )
-            )
+        text = _lock_by_python(
+            ("3.10", _index_pin(version="1.0")),
+            ("3.11", _index_pin(version="2.0")),
         )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 2
-        markers = [p.get("marker") for p in data["packages"]]
-        assert all(m is not None for m in markers)
-        assert any('python_version == "3.10"' in m for m in markers)
-        assert any('python_version == "3.11"' in m for m in markers)
+        markers = _version_markers(text)
+
+        assert set(markers) == {"1.0", "2.0"}
+        assert 'python_version == "3.10"' in markers["1.0"]
+        assert 'python_version == "3.11"' in markers["2.0"]
 
     def test_micro_slice_pin_gated_on_python_full_version(self) -> None:
         """A pin held by only one slice of a split minor names the slice bounds.
@@ -428,112 +409,70 @@ class TestPerTargetMarkerSimplification:
                 ],
             )
         )
-        data = tomllib.loads(text)
+        packages = named_packages(toml_io.loads(text))
 
-        markers = {p["name"]: p.get("marker") for p in data["packages"]}
-        assert markers["foo"] is None
-        assert markers["bar"] == 'python_full_version < "3.10.4"'
+        assert "marker" not in packages["foo"]
+        assert packages["bar"]["marker"] == 'python_full_version < "3.10.4"'
 
     def test_three_targets_two_groups(self) -> None:
-        # 3.10 + 3.11 share v1.0; 3.12 has v2.0 -> two groups
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.12"), {"foo": _index_pin(version="2.0")}),
-                )
-            )
+        text = _lock_by_python(
+            ("3.10", _index_pin()),
+            ("3.11", _index_pin()),
+            ("3.12", _index_pin(version="2.0")),
         )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 2
-        # The v1.0 group has an OR marker; the v2.0 group has a single marker
-        v1_pkg = next(p for p in data["packages"] if p["version"] == "1.0")
-        v2_pkg = next(p for p in data["packages"] if p["version"] == "2.0")
-        assert " or " in v1_pkg["marker"]
-        assert " or " not in v2_pkg["marker"]
+        markers = _version_markers(text)
+
+        assert set(markers) == {"1.0", "2.0"}
+        assert " or " in markers["1.0"]
+        assert " or " not in markers["2.0"]
 
     def test_local_pin_per_target(self) -> None:
-        # LocalPin discriminator coverage
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (
-                        _target("3.10"),
-                        {"foo": LocalPin(name="foo", version="1.0", path="/a")},
-                    ),
-                    (
-                        _target("3.11"),
-                        {"foo": LocalPin(name="foo", version="1.0", path="/b")},
-                    ),
-                )
-            )
+        text = _lock_by_python(
+            ("3.10", LocalPin("foo", "1.0", "/a")),
+            ("3.11", LocalPin("foo", "1.0", "/b")),
         )
-        data = tomllib.loads(text)
-        # Different paths -> different groups -> two packages
-        assert len(data["packages"]) == 2
+        packages = tables(toml_io.loads(text), "packages")
+
+        assert len(packages) == 2
+        assert len({table(package, "directory")["path"] for package in packages}) == 2
 
     def test_target_specific_wheels_merged_within_group(self) -> None:
-        """Two targets sharing version/index keep both targets' wheel filenames."""
-        linux_wheel = WheelArtifact(
-            filename="foo-1.0-cp310-cp310-linux_x86_64.whl",
-            url="https://example.com/foo-1.0-cp310-cp310-linux_x86_64.whl",
-            hashes=(("sha256", "c" * 64),),
-            size=1024,
-        )
-        macos_wheel = WheelArtifact(
-            filename="foo-1.0-cp310-cp310-macosx_11_0_arm64.whl",
-            url="https://example.com/foo-1.0-cp310-cp310-macosx_11_0_arm64.whl",
-            hashes=(("sha256", "d" * 64),),
-            size=1024,
-        )
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (
-                        _target("3.10", "linux_x86_64"),
-                        {
-                            "foo": IndexPin(
-                                name="foo",
-                                version="1.0",
-                                index="pypi",
-                                wheels=(linux_wheel,),
-                            )
-                        },
-                    ),
-                    (
-                        _target("3.10", "macos_arm64"),
-                        {
-                            "foo": IndexPin(
-                                name="foo",
-                                version="1.0",
-                                index="pypi",
-                                wheels=(macos_wheel,),
-                            )
-                        },
-                    ),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        wheel_names = sorted(w["name"] for w in data["packages"][0]["wheels"])
-        assert wheel_names == [
+        """Sharing a release keeps each platform's own wheel."""
+        records = [
+            (
+                _target("3.10", "linux_x86_64"),
+                make_wheel_artifact(tag="cp310-cp310-linux_x86_64", sha256="c" * 64),
+            ),
+            (
+                _target("3.10", "macos_arm64"),
+                make_wheel_artifact(
+                    tag="cp310-cp310-macosx_11_0_arm64", sha256="d" * 64
+                ),
+            ),
+        ]
+        targets = {}
+        for target, wheel in records:
+            pin = IndexPin("foo", "1.0", "pypi", wheels=(wheel,))
+            targets[target.label] = TargetLock(target, {"foo": pin})
+
+        data = toml_io.loads(write_lock(LockInput(targets=targets)))
+        wheels = tables(only_table(data, "packages"), "wheels")
+
+        assert sorted(string(w, "name") for w in wheels) == [
             "foo-1.0-cp310-cp310-linux_x86_64.whl",
             "foo-1.0-cp310-cp310-macosx_11_0_arm64.whl",
         ]
 
         lock = Pylock.from_dict(data)
-        for platform, expected in (
-            ("linux_x86_64", linux_wheel),
-            ("macos_arm64", macos_wheel),
-        ):
-            target = _target("3.10", platform)
-            [(_, selected)] = lock.select(
-                environment=target.marker_env, tags=target.tags.ordered
+        for target, expected in records:
+            ((_, selected),) = lock.select(
+                environment=marker_environment(target.marker_env),
+                tags=target.tags.ordered,
             )
+
             assert isinstance(selected, PackageWheel)
             assert selected.url == expected.url
+            assert selected.hashes == dict(expected.hashes)
 
     def test_tag_compatible_but_python_excluded_wheel_remains_unavailable(self) -> None:
         wheel = make_wheel(
@@ -549,11 +488,13 @@ class TestPerTargetMarkerSimplification:
         result = resolve_with_coordinator(coordinator, targets, [Requirement("demo")])
         result.raise_for_failure()
 
-        lock = Pylock.from_dict(tomllib.loads(write_lock(build_lock_input(result))))
+        lock = Pylock.from_dict(toml_io.loads(write_lock(build_lock_input(result))))
         assert len(lock.packages) == 2
-        for target, expected in zip(targets, (wheel, wheel, source), strict=True):
+        expected_files: tuple[WheelFile | SdistFile, ...] = wheel, wheel, source
+        for target, expected in zip(targets, expected_files, strict=True):
             [(_, selected)] = lock.select(
-                environment=target.marker_env, tags=target.tags.ordered
+                environment=marker_environment(target.marker_env),
+                tags=target.tags.ordered,
             )
             assert isinstance(selected, (PackageWheel, PackageSdist))
             assert selected.url == expected.url
@@ -579,12 +520,13 @@ class TestPerTargetMarkerSimplification:
                 for target, artifact in records
             )
         )
-        lock = Pylock.from_dict(tomllib.loads(write_lock(LockInput(targets=locks))))
+        lock = Pylock.from_dict(toml_io.loads(write_lock(LockInput(targets=locks))))
 
         assert len(lock.packages) == 2
         for target, expected in records:
             [(_, selected)] = lock.select(
-                environment=target.marker_env, tags=target.tags.ordered
+                environment=marker_environment(target.marker_env),
+                tags=target.tags.ordered,
             )
             assert isinstance(selected, PackageWheel)
             assert selected.hashes == dict(expected.hashes)
@@ -602,10 +544,11 @@ class TestPerTargetMarkerSimplification:
         )
         assert not overlay.tags_faithful
 
-        lock = Pylock.from_dict(tomllib.loads(write_lock(LockInput(targets=locks))))
+        lock = Pylock.from_dict(toml_io.loads(write_lock(LockInput(targets=locks))))
         consumer = _target("3.13", "windows_amd64")
         [(_, artifact)] = lock.select(
-            environment=overlay.marker_env, tags=consumer.tags.ordered
+            environment=marker_environment(overlay.marker_env),
+            tags=consumer.tags.ordered,
         )
         assert isinstance(artifact, PackageSdist)
 
@@ -627,79 +570,29 @@ class TestPerTargetMarkerSimplification:
             write_lock(LockInput(targets=locks))
 
     def test_requires_python_drops_when_targets_disagree(self) -> None:
-        """``requires_python`` survives merging only when every target agrees."""
-        wheel = make_wheel_artifact()
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (
-                        _target("3.10"),
-                        {
-                            "foo": IndexPin(
-                                name="foo",
-                                version="1.0",
-                                index="pypi",
-                                wheels=(wheel,),
-                                requires_python=">=3.10",
-                            )
-                        },
-                    ),
-                    (
-                        _target("3.11"),
-                        {
-                            "foo": IndexPin(
-                                name="foo",
-                                version="1.0",
-                                index="pypi",
-                                wheels=(wheel,),
-                                requires_python=">=3.11",
-                            )
-                        },
-                    ),
-                )
-            )
+        pin = IndexPin(
+            "foo",
+            "1.0",
+            "pypi",
+            wheels=(make_wheel_artifact(),),
+            requires_python=">=3.10",
         )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        assert "requires-python" not in data["packages"][0]
+        text = _lock_by_python(
+            ("3.10", pin), ("3.11", pin.replace(requires_python=">=3.11"))
+        )
 
-    def test_sdist_filled_from_any_target(self) -> None:
-        """An sdist appearing in only some targets is preserved on the merge."""
-        sdist = make_sdist_artifact()
-        wheel = make_wheel_artifact()
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (
-                        _target("3.10"),
-                        {
-                            "foo": IndexPin(
-                                name="foo",
-                                version="1.0",
-                                index="pypi",
-                                sdist=None,
-                                wheels=(wheel,),
-                            )
-                        },
-                    ),
-                    (
-                        _target("3.11"),
-                        {
-                            "foo": IndexPin(
-                                name="foo",
-                                version="1.0",
-                                index="pypi",
-                                sdist=sdist,
-                                wheels=(wheel,),
-                            )
-                        },
-                    ),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        assert data["packages"][0]["sdist"]["url"].endswith("foo-1.0.tar.gz")
+        assert "requires-python" not in _only_package(text)
+
+    @pytest.mark.parametrize("first", [False, True])
+    def test_sdist_filled_from_any_target(self, *, first: bool) -> None:
+        wheel_only = IndexPin("foo", "1.0", "pypi", wheels=(make_wheel_artifact(),))
+        source = make_sdist_artifact()
+        both = wheel_only.replace(sdist=source)
+        earlier, later = (both, wheel_only) if first else (wheel_only, both)
+
+        text = _lock_by_python(("3.10", earlier), ("3.11", later))
+
+        assert _only_package(text, "sdist")["url"] == source.url
 
     def test_distinct_sdists_keep_their_target_artifacts(self) -> None:
         tarball = make_sdist_artifact()
@@ -728,20 +621,14 @@ class TestPerTargetMarkerSimplification:
             locks[target.label] = TargetLock(target=target, pins={"foo": pin})
 
         lock_input = LockInput(targets=locks)
-        pylock = Pylock.from_dict(tomllib.loads(write_lock(lock_input)))
+        pylock = Pylock.from_dict(toml_io.loads(write_lock(lock_input)))
         assert len(pylock.packages) == 3
 
         for target, sdist, wheel in zip(targets, sdists, wheels, strict=True):
-            environment = default_environment()
-            environment["python_version"] = target.python_version
-            environment["python_full_version"] = target.python_full_version
-            environment["implementation_version"] = target.python_full_version
-            selected = list(
-                pylock.select(environment=environment, tags=target.tags.ordered)
+            ((package, _),) = pylock.select(
+                environment=marker_environment(target.marker_env),
+                tags=target.tags.ordered,
             )
-
-            assert len(selected) == 1
-            package, _ = selected[0]
 
             assert package.wheels is not None
             expected_wheels = wheels[:2] if sdist == tarball else [wheel]
@@ -764,83 +651,24 @@ class TestPerTargetMarkerSimplification:
         )
         assert write_lock(reversed_input) == write_lock(lock_input)
 
-    def test_vcs_pin_per_target(self) -> None:
-        # VcsPin discriminator coverage
-        pin = VcsPin(
-            name="foo",
-            version="1.0",
-            repo_url="https://x/y.git",
-            bare_repo_url="https://x/y.git",
-            commit_id="a" * 40,
-        )
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": pin}),
-                    (_target("3.11"), {"foo": pin}),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        # Same VCS commit -> single group -> one package
-        assert len(data["packages"]) == 1
+    @pytest.mark.parametrize("second_commit", ["a" * 40, "b" * 40])
+    def test_vcs_pin_per_target(self, second_commit: str) -> None:
+        repo = "https://example.org/x/y.git"
+        first = VcsPin("foo", "1.0", repo, repo, "a" * 40)
+        second = VcsPin("foo", "1.0", repo, repo, second_commit)
+        text = _lock_by_python(("3.10", first), ("3.11", second))
+        packages = tables(toml_io.loads(text), "packages")
+
+        commits = {table(p, "vcs")["commit-id"] for p in packages}
+        assert commits == {"a" * 40, second_commit}
+        assert len(packages) == len(commits)
 
     def test_archive_pin_per_target(self) -> None:
-        # ArchivePin merged across targets: same archive -> one group -> one package.
-        pin = ArchivePin(
-            name="foo",
-            version="1.0",
-            url="https://ex.com/foo-1.0.tar.gz",
-            hashes=(("sha256", "e" * 64),),
-        )
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": pin}),
-                    (_target("3.11"), {"foo": pin}),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        assert data["packages"][0]["archive"]["url"] == "https://ex.com/foo-1.0.tar.gz"
+        url = "https://example.org/foo-1.0.tar.gz"
+        pin = ArchivePin("foo", "1.0", url, (("sha256", "e" * 64),))
+        text = _lock_by_python(("3.10", pin), ("3.11", pin))
 
-    def test_vcs_pin_per_target_diverging_commit(self) -> None:
-        # Diverging commit -> two groups -> two packages
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (
-                        _target("3.10"),
-                        {
-                            "foo": VcsPin(
-                                name="foo",
-                                version="1.0",
-                                repo_url="https://x/y.git",
-                                bare_repo_url="https://x/y.git",
-                                commit_id="a" * 40,
-                            )
-                        },
-                    ),
-                    (
-                        _target("3.11"),
-                        {
-                            "foo": VcsPin(
-                                name="foo",
-                                version="1.0",
-                                repo_url="https://x/y.git",
-                                bare_repo_url="https://x/y.git",
-                                commit_id="b" * 40,
-                            )
-                        },
-                    ),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 2
-        commits = {p["vcs"]["commit-id"] for p in data["packages"]}
-        assert commits == {"a" * 40, "b" * 40}
+        assert _only_package(text, "archive")["url"] == url
 
     def test_discriminator_separates_vcs_commit(self) -> None:
         one = VcsPin(
@@ -878,89 +706,45 @@ class TestPerTargetMarkerSimplification:
         assert _pin_discriminator(plain) != _pin_discriminator(sub)
 
     def test_package_in_only_one_of_two_targets_gets_marker(self) -> None:
-        # ``foo`` resolves on py3.10 only, so its entry is gated on that
-        # target's marker rather than emitted unconditionally.
-        py310 = _target("3.10")
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (py310, {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {}),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        assert data["packages"][0]["marker"] == (
+        text = _lock_by_python(("3.10", _index_pin()), ("3.11", None))
+
+        assert _only_package(text)["marker"] == (
             'platform_machine == "x86_64" and python_version == "3.10"'
             ' and sys_platform == "linux"'
         )
 
     def test_package_in_two_of_four_targets_gets_or_marker(self) -> None:
-        # ``foo`` resolves on py3.10 and py3.11 only with the same pin.
-        # The marker is the OR of those two targets' markers.
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.12"), {}),
-                    (_target("3.13"), {}),
-                )
-            )
+        text = _lock_by_python(
+            ("3.10", _index_pin()),
+            ("3.11", _index_pin()),
+            ("3.12", None),
+            ("3.13", None),
         )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        marker = data["packages"][0]["marker"]
+        marker = string(_only_package(text), "marker")
+
         assert 'python_version == "3.10"' in marker
         assert 'python_version == "3.11"' in marker
         assert 'python_version == "3.12"' not in marker
         assert 'python_version == "3.13"' not in marker
         assert " or " in marker
 
-    def test_package_in_all_four_targets_same_version_no_marker(self) -> None:
-        # Regression check: the "all four agree on a single version" path
-        # stays unmarkered.
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (_target("3.10"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.12"), {"foo": _index_pin(version="1.0")}),
-                    (_target("3.13"), {"foo": _index_pin(version="1.0")}),
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 1
-        assert "marker" not in data["packages"][0]
-
     def test_package_in_three_of_four_with_two_versions(self) -> None:
-        # ``foo`` resolves on py3.10 (v1) and py3.11+py3.12 (v2); absent
-        # from py3.13.  Two groups; both must be marker-gated, and
-        # neither group should claim py3.13.
-        py310 = _target("3.10")
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (py310, {"foo": _index_pin(version="1.0")}),
-                    (_target("3.11"), {"foo": _index_pin(version="2.0")}),
-                    (_target("3.12"), {"foo": _index_pin(version="2.0")}),
-                    (_target("3.13"), {}),
-                )
-            )
+        text = _lock_by_python(
+            ("3.10", _index_pin()),
+            ("3.11", _index_pin(version="2.0")),
+            ("3.12", _index_pin(version="2.0")),
+            ("3.13", None),
         )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 2
-        v1_marker = next(p["marker"] for p in data["packages"] if p["version"] == "1.0")
-        v2_marker = next(p["marker"] for p in data["packages"] if p["version"] == "2.0")
-        assert v1_marker == (
+        markers = _version_markers(text)
+
+        assert set(markers) == {"1.0", "2.0"}
+        assert markers["1.0"] == (
             'platform_machine == "x86_64" and python_version == "3.10"'
             ' and sys_platform == "linux"'
         )
-        assert 'python_version == "3.11"' in v2_marker
-        assert 'python_version == "3.12"' in v2_marker
-        assert 'python_version == "3.13"' not in v2_marker
+        assert 'python_version == "3.11"' in markers["2.0"]
+        assert 'python_version == "3.12"' in markers["2.0"]
+        assert 'python_version == "3.13"' not in markers["2.0"]
 
 
 class TestConflictForkBaseDepMarkers:
@@ -1120,16 +904,17 @@ class TestConflictForkBaseDepMarkers:
         group with no member selected.
         """
         base = self._lock_input()
-        extra_reaches = {(("extra", "cpu"),): (("extra", "cli"), BASE_MEMBER)}
         lock_input = replace_record(
             base,
             targets={
                 label: replace_record(
                     lock,
-                    package_gates={
-                        pin: extra_reaches.get(lock.target.selection, (BASE_MEMBER,))
-                        for pin in lock.pins
-                    },
+                    package_gates=dict.fromkeys(
+                        lock.pins,
+                        (("extra", "cli"), BASE_MEMBER)
+                        if lock.target.selection == (("extra", "cpu"),)
+                        else (BASE_MEMBER,),
+                    ),
                 )
                 for label, lock in base.targets.items()
             },
@@ -1501,13 +1286,13 @@ class TestConflictForkBaseDepDivergentClosure:
         pylock = build_pylock(lock_input)
 
         environment = marker_environment(self._LINUX.marker_env)
-        for extras, expected in [((), []), (("cpu",), ["1.0"]), (("gpu",), ["2.0"])]:
+        for extras, expected in [((), ()), (("cpu",), ("1.0",)), (("gpu",), ("2.0",))]:
             selected = pylock.select(environment=environment, extras=extras)
-            versions = [
+            versions = tuple(
                 str(package.version)
                 for package, _ in selected
                 if package.name == "telemetrylib"
-            ]
+            )
             assert versions == expected
 
     def test_base_edge_only_some_forks_carry_stays_member_gated(self) -> None:
@@ -1771,38 +1556,27 @@ class TestErrorPaths:
         with pytest.raises(LockValidationError, match="'-foo' is not normalized"):
             write_lock(lock_input)
 
+    # Exercise the two runtime refusals for callers outside the declared pin types.
     def test_unknown_pin_shape_raises(self) -> None:
-        class Weird:
-            pass
-
         with pytest.raises(TypeError, match="unknown pin shape"):
-            pin_to_package(Weird(), lock_dir=Path("/tmp"))  # type: ignore[arg-type]
+            pin_to_package(object(), lock_dir=Path("/tmp"))  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
     def test_unknown_discriminator_in_pin_raises(self) -> None:
-        class Weird:
-            pass
-
         with pytest.raises(TypeError, match="unknown pin shape"):
-            _pin_discriminator(Weird())  # type: ignore[arg-type]
+            _pin_discriminator(object())  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
-    def test_wheel_primary_digest_requires_acceptable_hash(self) -> None:
-        """A wheel's primary digest requires sha256, sha384, or sha512."""
-        artifact = WheelArtifact(
-            filename="foo-1.0-py3-none-any.whl",
-            url="https://example.com/foo-1.0-py3-none-any.whl",
-            hashes=(("md5", "0" * 32),),
-        )
-        with pytest.raises(ValueError, match="acceptable hash"):
-            _ = artifact.primary_digest
+    @pytest.mark.parametrize(
+        "artifact_factory",
+        [make_wheel_artifact, make_sdist_artifact],
+        ids=["wheel", "sdist"],
+    )
+    def test_primary_digest_requires_acceptable_hash(
+        self, artifact_factory: Callable[[], WheelArtifact | SdistArtifact]
+    ) -> None:
+        artifact = artifact_factory()
+        artifact.hashes = (("md5", "0" * 32),)
 
-    def test_sdist_primary_digest_requires_acceptable_hash(self) -> None:
-        """sdist artefacts hold their digest under the same contract."""
-        artifact = SdistArtifact(
-            filename="foo-1.0.tar.gz",
-            url="https://example.com/foo-1.0.tar.gz",
-            hashes=(("md5", "0" * 32),),
-        )
-        with pytest.raises(ValueError, match="acceptable hash"):
+        with pytest.raises(MissingHashError, match="acceptable hash"):
             _ = artifact.primary_digest
 
 
@@ -1849,7 +1623,7 @@ class TestFailedWriteKeepsCommittedFile:
     )
     def test_requirements(
         self,
-        write: Callable[..., str],
+        write: _LockWriter,
         tmp_path: Path,
         cap_writes: Callable[[int], AbstractContextManager[None]],
     ) -> None:
@@ -1877,9 +1651,10 @@ class TestRoundTrip:
                 )
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
         re_parsed = Pylock.from_dict(data)
         names = sorted(str(p.name) for p in re_parsed.packages)
+
         assert names == ["bar", "foo"]
 
 
@@ -1895,18 +1670,19 @@ class TestProvenance:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
-        data = tomllib.loads(text)
-        assert data["tool"]["nab"]["nab-version"] == "9.9.9"
-        assert data["tool"]["nab"]["mode"] == "specific"
-        assert data["tool"]["nab"]["input-path"] == "pyproject.toml"
-        assert data["tool"]["nab"]["command-line"] == [
+        settings = nab_settings(toml_io.loads(text))
+
+        assert settings["nab-version"] == "9.9.9"
+        assert settings["mode"] == "specific"
+        assert settings["input-path"] == "pyproject.toml"
+        assert settings["command-line"] == [
             "nab",
             "lock",
             "pyproject.toml",
         ]
-        assert "python-specifier" not in data["tool"]["nab"]
-        assert "platforms" not in data["tool"]["nab"]
-        assert "cli-project-overrides" not in data["tool"]["nab"]
+        assert "python-specifier" not in settings
+        assert "platforms" not in settings
+        assert "cli-project-overrides" not in settings
 
     @pytest.mark.parametrize(
         "offset",
@@ -1932,7 +1708,9 @@ class TestProvenance:
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
 
-        emitted = tomllib.loads(text)["tool"]["nab"]["created-at"]
+        emitted = nab_settings(toml_io.loads(text))["created-at"]
+
+        assert isinstance(emitted, datetime)
         assert emitted == created
         assert emitted.utcoffset() == timedelta(0)
 
@@ -1966,7 +1744,7 @@ class TestProvenance:
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
 
-        assert tomllib.loads(text)["tool"]["nab"]["created-at"] == stamped
+        assert nab_settings(toml_io.loads(text))["created-at"] == stamped
 
     def test_emits_cli_project_overrides(self) -> None:
         prov = Provenance(
@@ -1983,8 +1761,9 @@ class TestProvenance:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
-        data = tomllib.loads(text)
-        assert data["tool"]["nab"]["cli-project-overrides"] == [
+        settings = nab_settings(toml_io.loads(text))
+
+        assert settings["cli-project-overrides"] == [
             "--project-resolution=lowest",
             "--project-constraint=urllib3<2",
         ]
@@ -2002,10 +1781,11 @@ class TestProvenance:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
-        data = tomllib.loads(text)
-        assert data["tool"]["nab"]["mode"] == "universal"
-        assert data["tool"]["nab"]["python-specifier"] == ">=3.11,<3.14"
-        assert data["tool"]["nab"]["platforms"] == [
+        settings = nab_settings(toml_io.loads(text))
+
+        assert settings["mode"] == "universal"
+        assert settings["python-specifier"] == ">=3.11,<3.14"
+        assert settings["platforms"] == [
             "linux_x86_64",
             "macos_arm64",
         ]
@@ -2025,8 +1805,9 @@ class TestProvenance:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
-        data = tomllib.loads(text)
-        assert data["tool"]["nab"]["package-metadata-overrides"] == [
+        settings = nab_settings(toml_io.loads(text))
+
+        assert settings["package-metadata-overrides"] == [
             "chumpy: dependencies",
             "broken<=1.0: dependencies",
         ]
@@ -2042,12 +1823,14 @@ class TestProvenance:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()}), provenance=prov)
         )
-        data = tomllib.loads(text)
-        assert "package-metadata-overrides" not in data["tool"]["nab"]
+        settings = nab_settings(toml_io.loads(text))
+
+        assert "package-metadata-overrides" not in settings
 
     def test_absent_provenance_means_no_tool_block(self) -> None:
         text = write_lock(LockInput(targets=_one({"foo": _index_pin()})))
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert "tool" not in data
 
 
@@ -2284,7 +2067,8 @@ class TestDependencyGroups:
                 default_groups=("dev",),
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert data["dependency-groups"] == ["dev", "docs"]
         assert data["default-groups"] == ["dev"]
 
@@ -2302,7 +2086,8 @@ class TestDependencyGroups:
                 base_group="base",
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert data["dependency-groups"] == ["base"]
         assert data["default-groups"] == ["dev"]
 
@@ -2315,7 +2100,8 @@ class TestDependencyGroups:
                 base_group="base",
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert data["default-groups"] == ["base", "dev"]
         assert data["dependency-groups"] == ["base"]
 
@@ -2332,7 +2118,8 @@ class TestDependencyGroups:
                 base_group="default",
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert data["dependency-groups"] == ["default", "dev"]
         assert data["default-groups"] == ["default"]
 
@@ -2345,7 +2132,8 @@ class TestDependencyGroups:
                 default_groups=("gd", "gc"),
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert data["dependency-groups"] == ["ga", "gb"]
         assert data["default-groups"] == ["gc", "gd"]
 
@@ -2370,7 +2158,8 @@ class TestDependencyGroups:
 
     def test_omits_arrays_when_empty(self) -> None:
         text = write_lock(LockInput(targets=_one({"foo": _index_pin()})))
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert "dependency-groups" not in data
         assert "default-groups" not in data
 
@@ -2407,7 +2196,8 @@ class TestDependencyGroups:
                 default_groups=("Dev_Group",),
             )
         )
-        data = tomllib.loads(text)
+        data = toml_io.loads(text)
+
         assert data["dependency-groups"] == ["dev-group", "doc-s"]
         assert data["default-groups"] == ["dev-group"]
 
@@ -2799,7 +2589,7 @@ class TestMarkerDisjointness:
         membership-gated entries collide.  Asserts the marker-eval
         primitive in isolation so a later switch to a different Marker
         library cannot regress this without breaking a focused test."""
-        empty_context = {
+        empty_context: dict[str, str | frozenset[str]] = {
             "sys_platform": "linux",
             "extras": frozenset(),
             "dependency_groups": frozenset(),
@@ -3161,7 +2951,7 @@ class TestMarkerDisjointness:
         selection_restrictions: int,
     ) -> None:
         restrict = MarkerSet.restrict
-        calls = []
+        calls: list[Mapping[str, str | AbstractSet[str]]] = []
 
         def recorded_restrict(
             marker: MarkerSet, env: Mapping[str, str | AbstractSet[str]]
@@ -3191,6 +2981,7 @@ class TestMarkerDisjointness:
             extras=("cpu",),
             groups=(),
         )
+
         assert len(calls) == selection_restrictions
 
     @pytest.mark.parametrize("changing_left", [False, True])
@@ -3318,90 +3109,70 @@ class TestMarkerDisjointness:
         )
 
 
-class _FakeIndex:
-    """Stub for the InMemoryIndex slice the lockfile builder reads."""
+@dataclass(kw_only=True)
+class _LockProvider:
+    """Supply the selected files and policies a lock writer reads."""
 
-    def __init__(self, listing_indexes: dict[str, str] | None = None) -> None:
-        self._listing_indexes = listing_indexes or {}
+    listings: dict[str, list[WheelFile | SdistFile]] = field(default_factory=dict)
+    local_sources: dict[str, LocalSource] = field(default_factory=dict)
+    vcs_sources: dict[str, VcsSource] = field(default_factory=dict)
+    archive_sources: dict[str, ArchiveSource] = field(default_factory=dict)
+    vcs_pins: dict[str, str] = field(default_factory=dict)
+    dist_policies: dict[tuple[str, str, Version], DistPolicy] = field(
+        default_factory=dict
+    )
+    requires_python_overrides: dict[tuple[str, Version], str] = field(
+        default_factory=dict
+    )
+    deps_cache: dict[tuple[str, Version], dict[str, None]] = field(default_factory=dict)
+    extra_deps_map: dict[tuple[str, Version], dict[str, dict[str, None]]] = field(
+        default_factory=dict
+    )
+    tag_excluded_counts: dict[tuple[str, Version], int] = field(default_factory=dict)
+    coordinator: FetchPort = field(default_factory=make_coordinator, init=False)
+    listing_indexes: InitVar[Mapping[str, str] | None] = None
 
-    def get_listing_index(self, package: str) -> str | None:
-        return self._listing_indexes.get(package)
-
-    def get_metadata_with_origin(
-        self, package: str, version: str, metadata_url: str | None = None
-    ) -> tuple[str | None, bool]:
-        return None, False
-
-
-class _FakeCoordinator:
-    """Stub for the FetchCoordinator slice the lockfile builder reads."""
-
-    def __init__(self, listing_indexes: dict[str, str] | None = None) -> None:
-        self.index = _FakeIndex(listing_indexes)
-
-
-class _FakeProvider:
-    """Minimal stand-in for Provider for builder tests."""
-
-    def __init__(
-        self,
-        listings: dict[str, list[tuple[Version, WheelFile | SdistFile]]] | None = None,
-        local_sources: dict[str, LocalSource] | None = None,
-        vcs_sources: dict[str, VcsSource] | None = None,
-        archive_sources: dict[str, ArchiveSource] | None = None,
-        vcs_pins: dict[str, str] | None = None,
-        listing_indexes: dict[str, str] | None = None,
-        dist_policies: dict[tuple[str, str, Version], DistPolicy] | None = None,
-        requires_python_overrides: dict[tuple[str, Version], str] | None = None,
-        deps_cache: dict[tuple[str, Version], dict[str, object]] | None = None,
-        extra_deps_map: (
-            dict[tuple[str, Version], dict[str, dict[str, object]]] | None
-        ) = None,
-        tag_excluded_counts: dict[tuple[str, Version], int] | None = None,
-    ) -> None:
-        self._listings = listings or {}
-        self._local = local_sources or {}
-        self._vcs = vcs_sources or {}
-        self._archive = archive_sources or {}
-        self._vcs_pins = vcs_pins or {}
-        self._dist_policies = dist_policies or {}
-        self._requires_python_overrides = requires_python_overrides or {}
-        self.coordinator = _FakeCoordinator(listing_indexes)
-        self.deps_cache = deps_cache or {}
-        self.extra_deps_map = extra_deps_map or {}
-        self._tag_excluded_counts = tag_excluded_counts or {}
+    def __post_init__(self, listing_indexes: Mapping[str, str] | None) -> None:
+        if listing_indexes:
+            for package, index in listing_indexes.items():
+                self.coordinator.index.store_listing_index(package, index)
 
     def local_source_for(self, canonical: str) -> LocalSource | None:
-        return self._local.get(canonical)
+        return self.local_sources.get(canonical)
 
     def vcs_source_for(self, canonical: str) -> VcsSource | None:
-        return self._vcs.get(canonical)
+        return self.vcs_sources.get(canonical)
 
     def archive_source_for(self, canonical: str) -> ArchiveSource | None:
-        return self._archive.get(canonical)
+        return self.archive_sources.get(canonical)
 
     def vcs_pin_for(self, canonical: str) -> str | None:
-        return self._vcs_pins.get(canonical)
+        return self.vcs_pins.get(canonical)
 
     def dist_files_for(
         self, canonical: str, version: Version
     ) -> list[WheelFile | SdistFile]:
-        return [d for v, d in self._listings.get(canonical, []) if v == version]
+        return [
+            file
+            for file in self.listings.get(canonical, [])
+            if Version(file.version) == version
+        ]
 
     def effective_dist_policy(
         self, canonical: str, version: Version, index_name: str | None = None
     ) -> DistPolicy:
         if index_name is None:
             return DistPolicy.WHEEL_OR_SDIST
-        return self._dist_policies.get(
+
+        return self.dist_policies.get(
             (canonical, index_name, version), DistPolicy.WHEEL_OR_SDIST
         )
 
     def effective_requires_python(self, canonical: str, version: Version) -> str | None:
-        return self._requires_python_overrides.get((canonical, version))
+        return self.requires_python_overrides.get((canonical, version))
 
     def tag_excluded_wheel_count(self, canonical: str, version: Version) -> int:
-        return self._tag_excluded_counts.get((canonical, version), 0)
+        return self.tag_excluded_counts.get((canonical, version), 0)
 
 
 def _wheel_file(
@@ -3438,8 +3209,34 @@ def _sdist_file(name: str = "foo", version: str = "1.0") -> SdistFile:
     )
 
 
-def _range_override_provider(**body: object) -> Provider:
-    """Provider over ``foo`` 1.0 and 3.0 with ``body`` overriding ``foo <= 2``.
+def _lock_from_listing(*files: WheelFile | SdistFile) -> TargetLock:
+    """Lock foo 1.0 from the given distribution files."""
+    provider = _LockProvider(listings={"foo": list(files)})
+    return build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
+
+def _pin_from_listing(*files: WheelFile | SdistFile) -> IndexPin:
+    pin = _lock_from_listing(*files).pins["foo"]
+    assert isinstance(pin, IndexPin)
+    return pin
+
+
+def _lock_from_vcs(url: str, commit: str) -> TargetLock:
+    provider = _LockProvider(
+        vcs_sources={"foo": VcsSource(name="foo", url=url)},
+        vcs_pins={"foo": commit},
+    )
+    return build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
+
+
+def _pin_from_vcs(url: str, commit: str) -> VcsPin:
+    pin = _lock_from_vcs(url, commit).pins["foo"]
+    assert isinstance(pin, VcsPin)
+    return pin
+
+
+def _range_override_provider(rule: PackageOverride) -> Provider:
+    """Resolve ``foo`` 1.0 and 3.0 with the selected override.
 
     Both versions publish a wheel and an sdist declaring ``>=3.10``, so the
     pins differ only where the override reaches.
@@ -3458,7 +3255,7 @@ def _range_override_provider(**body: object) -> Provider:
     provider = Provider(
         coordinator,
         target=_HOST,
-        package_overrides=(pkg_override("foo <= 2", **body),),
+        package_overrides=(rule,),
     )
     provider.fetch_versions("foo")
     return provider
@@ -3466,16 +3263,9 @@ def _range_override_provider(**body: object) -> Provider:
 
 class TestBuildTargetLock:
     def test_index_pin_from_listing(self) -> None:
-        provider = _FakeProvider(
-            listings={
-                "foo": [
-                    (Version("1.0"), _wheel_file()),
-                    (Version("1.0"), _sdist_file()),
-                ]
-            }
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        lock = _lock_from_listing(_wheel_file(), _sdist_file())
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.version == "1.0"
         assert pin.index == "https://pypi.org/simple/"
@@ -3495,7 +3285,7 @@ class TestBuildTargetLock:
         wheel_path.write_bytes(data)
         file = _wheel_file(sha256=None, local_path=wheel_path)
         version = Version("1.0")
-        provider = _FakeProvider(listings={"foo": [(version, file)]})
+        provider = _LockProvider(listings={"foo": [file]})
         memo = ArtifactMemo()
 
         first = build_target_lock(provider, _HOST, {"foo": version}, artifacts=memo)
@@ -3503,6 +3293,7 @@ class TestBuildTargetLock:
         second = build_target_lock(provider, _HOST, {"foo": version}, artifacts=memo)
 
         pin = first.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.wheels[0].hashes == (("sha256", hashlib.sha256(data).hexdigest()),)
         assert second.pins["foo"] == pin
@@ -3512,12 +3303,12 @@ class TestBuildTargetLock:
 
     def test_shared_memo_builds_each_file_once(self) -> None:
         """A repeated file reuses its artifact; a different file gets its own."""
-        provider = _FakeProvider(
+        provider = _LockProvider(
             listings={
                 "foo": [
-                    (Version("1.0"), _wheel_file(version="1.0")),
-                    (Version("1.0"), _sdist_file(version="1.0")),
-                    (Version("2.0"), _wheel_file(version="2.0")),
+                    _wheel_file(version="1.0"),
+                    _sdist_file(version="1.0"),
+                    _wheel_file(version="2.0"),
                 ]
             }
         )
@@ -3531,6 +3322,7 @@ class TestBuildTargetLock:
         ]
 
         first, other, again = pins
+
         assert isinstance(first, IndexPin)
         assert isinstance(other, IndexPin)
         assert isinstance(again, IndexPin)
@@ -3553,7 +3345,9 @@ class TestBuildTargetLock:
         admitted against the wider floor.  3.0 keeps the floor its own
         artefacts declare.
         """
-        provider = _range_override_provider(requires_python=">=3.9")
+        provider = _range_override_provider(
+            pkg_override("foo <= 2", requires_python=">=3.9")
+        )
 
         selected = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
         unselected = build_target_lock(provider, _HOST, {"foo": Version("3.0")})
@@ -3572,10 +3366,12 @@ class TestBuildTargetLock:
         Both versions ship a wheel and an sdist.  ``foo <= 2`` is pinned to its
         sdist so an installer builds that archive; 3.0 keeps its wheel.
         """
-        provider = _range_override_provider(
+        rule = pkg_override(
+            "foo <= 2",
             dist_policy=DistPolicy.SDIST_ONLY,
             metadata_policy=MetadataPolicy.PREFER_WHEEL,
         )
+        provider = _range_override_provider(rule)
 
         selected = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
         unselected = build_target_lock(provider, _HOST, {"foo": Version("3.0")})
@@ -3607,17 +3403,9 @@ class TestBuildTargetLock:
             size=1234,
             local_path=None,
         )
-        provider = _FakeProvider(
-            listings={
-                "foo": [
-                    (Version("1.0"), constrained),
-                    (Version("1.0"), _wheel_file(requires_python=None)),
-                ]
-            },
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(constrained, _wheel_file(requires_python=None))
+
         assert pin.requires_python is None
 
     def test_empty_requires_python_override_omits_lock_key(self) -> None:
@@ -3628,7 +3416,9 @@ class TestBuildTargetLock:
         writer's truthiness check leaves ``requires-python`` out of the
         rendered lock.  3.0 still renders the floor it declares.
         """
-        provider = _range_override_provider(requires_python="")
+        provider = _range_override_provider(
+            pkg_override("foo <= 2", requires_python="")
+        )
 
         selected = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
         unselected = build_target_lock(provider, _HOST, {"foo": Version("3.0")})
@@ -3650,14 +3440,13 @@ class TestBuildTargetLock:
         PEP 440 specifier, so the pin must not carry it into ``write_lock``,
         whose ``SpecifierSet`` parse would otherwise crash.
         """
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(requires_python=">=3.6.*"))]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        lock = _lock_from_listing(_wheel_file(requires_python=">=3.6.*"))
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.requires_python is None
         text = write_lock(_lock_from(lock))
+
         assert ">=3.6.*" not in text
 
     @requires_int_limit
@@ -3669,18 +3458,18 @@ class TestBuildTargetLock:
         artefact on every Python.
         """
         oversized = ">=" + "9" * ((get_int_max_str_digits() or 4300) + 1)
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(requires_python=oversized))]}
-        )
 
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        lock = _lock_from_listing(_wheel_file(requires_python=oversized))
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.requires_python is None
 
         text = write_lock(_lock_from(lock))
+
         assert "999" not in text
-        package = Pylock.from_dict(tomllib.loads(text)).packages[0]
+        package = Pylock.from_dict(toml_io.loads(text)).packages[0]
+
         assert package.requires_python is None
 
     def test_at_limit_requires_python_is_recorded(self) -> None:
@@ -3689,13 +3478,9 @@ class TestBuildTargetLock:
         The check is a conversion, not a length cap.
         """
         at_limit = ">=" + "9" * (get_int_max_str_digits() or 4300)
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(requires_python=at_limit))]}
-        )
 
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+        pin = _pin_from_listing(_wheel_file(requires_python=at_limit))
+
         assert pin.requires_python == at_limit
 
     def test_common_requires_python_malformed_with_valid_stays_unconstrained(
@@ -3747,9 +3532,11 @@ class TestBuildTargetLock:
                 "https://ex.com/foo-1.0.tar.gz#sha256=" + "e" * 64 + "&subdirectory=pkg"
             ),
         )
-        provider = _FakeProvider(archive_sources={"foo": source})
+        provider = _LockProvider(archive_sources={"foo": source})
+
         lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
         pin = lock.pins["foo"]
+
         assert isinstance(pin, ArchivePin)
         assert pin.url == "https://ex.com/foo-1.0.tar.gz"
         assert pin.hashes == (("sha256", "e" * 64),)
@@ -3762,9 +3549,11 @@ class TestBuildTargetLock:
             name="foo",
             url="https://user:token@private.example/foo-1.0.tar.gz#sha256=" + "e" * 64,
         )
-        provider = _FakeProvider(archive_sources={"foo": source})
+        provider = _LockProvider(archive_sources={"foo": source})
+
         lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
         pin = lock.pins["foo"]
+
         assert isinstance(pin, ArchivePin)
         assert pin.url == "https://private.example/foo-1.0.tar.gz"
         assert "user:token@" not in write_lock(_lock_from(lock))
@@ -3773,12 +3562,9 @@ class TestBuildTargetLock:
     def test_local_path_threads_to_artifact(self, tmp_path: Path) -> None:
         """A published digest and its local path reach the lock together."""
         wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(local_path=wheel_path))]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(_wheel_file(local_path=wheel_path))
+
         assert pin.wheels[0].local_path == wheel_path
         assert pin.wheels[0].hashes == (("sha256", "a" * 64),)
 
@@ -3828,24 +3614,26 @@ class TestBuildTargetLock:
 
     def test_index_pin_source_install_without_sdist_raises(self) -> None:
         """A wheel-only version under sdist-install has nothing to pin."""
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
             listing_indexes={"foo": "internal"},
             dist_policies={("foo", "internal", Version("1.0")): DistPolicy.SDIST_ONLY},
         )
+
         with pytest.raises(MissingSdistError, match=r"foo==1\.0 has no sdist"):
             build_target_lock(provider, _HOST, {"foo": Version("1.0")})
 
     def test_index_pin_records_serving_index(self) -> None:
-        provider = _FakeProvider(
+        provider = _LockProvider(
             listings={
                 "foo": [
-                    (Version("1.0"), _wheel_file()),
-                    (Version("1.0"), _sdist_file()),
+                    _wheel_file(),
+                    _sdist_file(),
                 ],
             },
             listing_indexes={"foo": "torch-cpu"},
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -3856,19 +3644,21 @@ class TestBuildTargetLock:
             ),
         )
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.index == "https://download.pytorch.org/whl/cpu/"
 
     def test_index_pin_raises_when_serving_index_unrecorded(self) -> None:
         """No recorded serving index raises instead of guessing one."""
-        provider = _FakeProvider(
+        provider = _LockProvider(
             listings={
                 "foo": [
-                    (Version("1.0"), _wheel_file()),
-                    (Version("1.0"), _sdist_file()),
+                    _wheel_file(),
+                    _sdist_file(),
                 ],
             },
         )
+
         with pytest.raises(
             LookupError, match=r"foo==1\.0: no serving index was recorded"
         ):
@@ -3880,10 +3670,11 @@ class TestBuildTargetLock:
             )
 
     def test_index_pin_strips_credentials_from_url(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
             listing_indexes={"foo": "private"},
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -3895,14 +3686,16 @@ class TestBuildTargetLock:
             ),
         )
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.index == "https://Private.Example:8443/simple/"
 
     def test_index_pin_keeps_url_without_credentials(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
             listing_indexes={"foo": "plain"},
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -3910,14 +3703,16 @@ class TestBuildTargetLock:
             indexes=(IndexConfig("plain", "https://Plain.Example/simple/"),),
         )
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.index == "https://Plain.Example/simple/"
 
     def test_index_pin_strips_username_only_credentials(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
             listing_indexes={"foo": "useronly"},
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -3925,6 +3720,7 @@ class TestBuildTargetLock:
             indexes=(IndexConfig("useronly", "https://user@example.com/simple/"),),
         )
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.index == "https://example.com/simple/"
 
@@ -3954,10 +3750,11 @@ class TestBuildTargetLock:
             hashes=(("sha256", "b" * 64),),
             size=4321,
         )
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), wheel), (Version("1.0"), sdist)]},
+        provider = _LockProvider(
+            listings={"foo": [wheel, sdist]},
             listing_indexes={"foo": "private"},
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -3967,8 +3764,10 @@ class TestBuildTargetLock:
             ),
         )
         text = write_lock(_lock_from(lock))
+
         assert "user:token@" not in text
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.wheels[0].url == (
             "https://private.example/simple/foo/foo-1.0-py3-none-any.whl"
@@ -3977,44 +3776,28 @@ class TestBuildTargetLock:
         assert pin.sdist.url == "https://private.example/simple/foo/foo-1.0.tar.gz"
 
     def test_local_source_emits_local_pin(self, tmp_path: Path) -> None:
-        provider = _FakeProvider(
+        provider = _LockProvider(
             local_sources={"foo": LocalSource(name="foo", path=str(tmp_path))}
         )
+
         lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+local")})
         pin = lock.pins["foo"]
+
         assert isinstance(pin, LocalPin)
         assert pin.path == str(tmp_path.resolve())
 
     def test_vcs_source_emits_vcs_pin_with_commit(self) -> None:
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://example.com/r.git@" + "a" * 40,
-                ),
-            },
-            vcs_pins={"foo": "a" * 40},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://example.com/r.git@" + "a" * 40, "a" * 40)
+
         assert pin.commit_id == "a" * 40
 
     def test_vcs_source_records_subdirectory(self) -> None:
         """The ``#subdirectory=`` fragment survives into the VcsPin."""
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url=f"git+https://example.com/r.git@{sha}#subdirectory=pkg/sub",
-                ),
-            },
-            vcs_pins={"foo": sha},
+        pin = _pin_from_vcs(
+            f"git+https://example.com/r.git@{sha}#subdirectory=pkg/sub", sha
         )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+
         assert pin.subdirectory == "pkg/sub"
 
     def test_vcs_pin_carries_bare_repo_url(self) -> None:
@@ -4025,18 +3808,10 @@ class TestBuildTargetLock:
         prefix, ``@<ref>``, or ``#subdirectory`` fragment.
         """
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://example.com/r.git@release/1.0#subdirectory=pkg/sub",
-                ),
-            },
-            vcs_pins={"foo": sha},
+        pin = _pin_from_vcs(
+            "git+https://example.com/r.git@release/1.0#subdirectory=pkg/sub", sha
         )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+
         assert (
             pin.repo_url == f"git+https://example.com/r.git@{sha}#subdirectory=pkg/sub"
         )
@@ -4050,18 +3825,10 @@ class TestBuildTargetLock:
         the fragment encoded to stay installable.
         """
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url=f"git+https://example.com/r.git@{sha}#subdirectory=my pkg",
-                ),
-            },
-            vcs_pins={"foo": sha},
+        pin = _pin_from_vcs(
+            f"git+https://example.com/r.git@{sha}#subdirectory=my pkg", sha
         )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+
         assert (
             pin.repo_url == f"git+https://example.com/r.git@{sha}#subdirectory=my%20pkg"
         )
@@ -4075,31 +3842,22 @@ class TestBuildTargetLock:
         not echo the moving ``@<ref>`` the user supplied.
         """
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(name="foo", url="git+https://example.com/r.git@main"),
-            },
-            vcs_pins={"foo": sha},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
+        lock = _lock_from_vcs("git+https://example.com/r.git@main", sha)
+
         text = write_requirements_with_hashes(_lock_from(lock))
+
         assert f"foo @ git+https://example.com/r.git@{sha}" in text
         assert "@main" not in text
 
     def test_vcs_pin_pylock_url_is_bare_repo(self) -> None:
         """vcs.url is the bare repository URL; ref and subdirectory are separate fields."""
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://example.com/r.git@release/1.0#subdirectory=pkg/sub",
-                ),
-            },
-            vcs_pins={"foo": sha},
+        lock = _lock_from_vcs(
+            "git+https://example.com/r.git@release/1.0#subdirectory=pkg/sub", sha
         )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        vcs = tomllib.loads(write_lock(_lock_from(lock)))["packages"][0]["vcs"]
+
+        vcs = _only_package(write_lock(_lock_from(lock)), "vcs")
+
         assert vcs["url"] == "https://example.com/r.git"
         assert vcs["commit-id"] == sha
         assert vcs["subdirectory"] == "pkg/sub"
@@ -4108,18 +3866,8 @@ class TestBuildTargetLock:
     def test_vcs_pin_bare_repo_url_strips_credentials(self) -> None:
         """Embedded userinfo is dropped from the bare URL, as for repo_url."""
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url=f"git+https://user:pass@example.com/r.git@{sha}",
-                ),
-            },
-            vcs_pins={"foo": sha},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs(f"git+https://user:pass@example.com/r.git@{sha}", sha)
+
         assert pin.bare_repo_url == "https://example.com/r.git"
 
     def test_vcs_pin_ssh_keeps_login(self) -> None:
@@ -4129,36 +3877,16 @@ class TestBuildTargetLock:
         it must survive into both the bare URL and the pinned repo URL.
         """
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url=f"git+ssh://git@github.com/foo/bar.git@{sha}",
-                ),
-            },
-            vcs_pins={"foo": sha},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs(f"git+ssh://git@github.com/foo/bar.git@{sha}", sha)
+
         assert pin.bare_repo_url == "ssh://git@github.com/foo/bar.git"
         assert pin.repo_url == f"git+ssh://git@github.com/foo/bar.git@{sha}"
 
     def test_vcs_pin_ssh_drops_embedded_password(self) -> None:
         """An embedded password in an SSH URL is still dropped; login stays."""
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url=f"git+ssh://git:secret@github.com/foo/bar.git@{sha}",
-                ),
-            },
-            vcs_pins={"foo": sha},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs(f"git+ssh://git:secret@github.com/foo/bar.git@{sha}", sha)
+
         assert pin.bare_repo_url == "ssh://git@github.com/foo/bar.git"
 
     def test_vcs_source_without_resolved_sha_raises(self) -> None:
@@ -4169,136 +3897,89 @@ class TestBuildTargetLock:
         impossible through a real resolve; guard it loudly rather than
         emit a branch name as the commit id.
         """
-        provider = _FakeProvider(
+        provider = _LockProvider(
             vcs_sources={
                 "foo": VcsSource(name="foo", url="git+https://example.com/r.git@main"),
             },
         )
+
         with pytest.raises(MissingVcsCommitError, match="resolved commit SHA"):
             build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
 
     def test_vcs_source_prefers_resolved_sha_over_url_ref(self) -> None:
         """The post-clone SHA on the provider wins over the URL's ``@<ref>``."""
         resolved = "b" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://example.com/r.git@v1.0",
-                ),
-            },
-            vcs_pins={"foo": resolved},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://example.com/r.git@v1.0", resolved)
+
         assert pin.commit_id == resolved
 
     def test_vcs_source_strips_credentials_from_url(self) -> None:
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://user:token@GitHub.com/org/repo.git",
-                ),
-            },
-            vcs_pins={"foo": "a" * 40},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://user:token@GitHub.com/org/repo.git", "a" * 40)
+
         assert pin.repo_url == "git+https://GitHub.com/org/repo.git@" + "a" * 40
 
     def test_vcs_source_keeps_url_without_credentials(self) -> None:
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(name="foo", url="git+https://github.com/org/repo.git"),
-            },
-            vcs_pins={"foo": "a" * 40},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://github.com/org/repo.git", "a" * 40)
+
         assert pin.repo_url == "git+https://github.com/org/repo.git@" + "a" * 40
 
     def test_vcs_source_records_requested_revision_for_floating_ref(self) -> None:
         """A named ``@<ref>`` resolved to a different SHA is recorded."""
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://example.com/r.git@v1.0",
-                ),
-            },
-            vcs_pins={"foo": "b" * 40},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://example.com/r.git@v1.0", "b" * 40)
+
         assert pin.requested_revision == "v1.0"
 
     def test_vcs_source_no_requested_revision_when_pinned_to_sha(self) -> None:
         """When the user pinned the SHA, requested-revision stays None."""
         sha = "a" * 40
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(
-                    name="foo",
-                    url="git+https://example.com/r.git@" + sha,
-                ),
-            },
-            vcs_pins={"foo": sha},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://example.com/r.git@" + sha, sha)
+
         assert pin.requested_revision is None
 
     def test_vcs_source_no_requested_revision_without_url_ref(self) -> None:
         """A URL with no ``@<ref>`` yields no requested-revision."""
-        provider = _FakeProvider(
-            vcs_sources={
-                "foo": VcsSource(name="foo", url="git+https://example.com/r.git"),
-            },
-            vcs_pins={"foo": "a" * 40},
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+vcs")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, VcsPin)
+        pin = _pin_from_vcs("git+https://example.com/r.git", "a" * 40)
+
         assert pin.requested_revision is None
 
     def test_local_source_threads_editable(self, tmp_path: Path) -> None:
-        provider = _FakeProvider(
+        provider = _LockProvider(
             local_sources={
                 "foo": LocalSource(name="foo", path=str(tmp_path), editable=True)
             }
         )
+
         lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+local")})
         pin = lock.pins["foo"]
+
         assert isinstance(pin, LocalPin)
         assert pin.editable is True
 
     def test_local_source_threads_subdirectory(self, tmp_path: Path) -> None:
-        provider = _FakeProvider(
+        provider = _LockProvider(
             local_sources={
                 "foo": LocalSource(
                     name="foo", path=str(tmp_path), subdirectory="pkg/lib"
                 )
             }
         )
+
         lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+local")})
         pin = lock.pins["foo"]
+
         assert isinstance(pin, LocalPin)
         assert pin.subdirectory == "pkg/lib"
 
     def test_local_source_defaults_not_editable_no_subdirectory(
         self, tmp_path: Path
     ) -> None:
-        provider = _FakeProvider(
+        provider = _LockProvider(
             local_sources={"foo": LocalSource(name="foo", path=str(tmp_path))}
         )
+
         lock = build_target_lock(provider, _HOST, {"foo": Version("0.0.0+local")})
         pin = lock.pins["foo"]
+
         assert isinstance(pin, LocalPin)
         assert pin.editable is False
         assert pin.subdirectory is None
@@ -4314,10 +3995,9 @@ class TestBuildTargetLock:
             hashes=(("sha256", "a" * 64),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].upload_time == datetime(
             2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc
         )
@@ -4332,10 +4012,9 @@ class TestBuildTargetLock:
             hashes=(("sha256", "b" * 64),),
             size=4321,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), sdist)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(sdist)
+
         assert pin.sdist is not None
         assert pin.sdist.upload_time == datetime(
             2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc
@@ -4367,19 +4046,16 @@ class TestBuildTargetLock:
             hashes=(("sha256", "a" * 64),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].upload_time == datetime(
             2026, 5, 1, 12, 0, 0, microsecond, tzinfo=timezone.utc
         )
 
     def test_upload_time_none_when_index_omits_it(self) -> None:
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), _wheel_file())]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+        pin = _pin_from_listing(_wheel_file())
+
         assert pin.wheels[0].upload_time is None
 
     def test_non_string_index_upload_time_reaches_lock_as_none(self) -> None:
@@ -4395,13 +4071,11 @@ class TestBuildTargetLock:
             },
             "foo",
         )
+
         assert len(files) == 1
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), files[0])]})
 
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        pin = _pin_from_listing(files[0])
 
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
         assert len(pin.wheels) == 1
         assert pin.wheels[0].upload_time is None
 
@@ -4416,10 +4090,9 @@ class TestBuildTargetLock:
             hashes=(("sha256", "a" * 64),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].upload_time is None
 
     def test_upload_time_non_utc_offset_normalized_to_utc(self) -> None:
@@ -4433,10 +4106,9 @@ class TestBuildTargetLock:
             hashes=(("sha256", "a" * 64),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].upload_time == datetime(
             2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc
         )
@@ -4452,10 +4124,9 @@ class TestBuildTargetLock:
             hashes=(("sha256", "a" * 64),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].upload_time is None
 
     @pytest.mark.parametrize(
@@ -4476,16 +4147,16 @@ class TestBuildTargetLock:
             hashes=(("sha256", "a" * 64),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].upload_time is None
 
     def test_missing_hash_raises(self) -> None:
         wheel = _wheel_file(sha256=None)
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
+        lock = _lock_from_listing(wheel)
+
         with pytest.raises(MissingHashError):
             write_lock(_lock_from(lock))
 
@@ -4500,8 +4171,9 @@ class TestBuildTargetLock:
             hashes=(("md5", "0" * 32),),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel_md5_only)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
+        lock = _lock_from_listing(wheel_md5_only)
+
         with pytest.raises(MissingHashError):
             write_lock(_lock_from(lock))
 
@@ -4516,10 +4188,9 @@ class TestBuildTargetLock:
             hashes=(("sha384", "d" * 96), ("sha512", "e" * 128)),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert dict(pin.wheels[0].hashes) == {
             "sha384": "d" * 96,
             "sha512": "e" * 128,
@@ -4537,14 +4208,16 @@ class TestBuildTargetLock:
             hashes=(("md5", "0" * 32), ("sha256", "a" * 64)),
             size=1234,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
+        lock = _lock_from_listing(wheel)
 
         pin = lock.pins["foo"]
+
         assert isinstance(pin, IndexPin)
         assert pin.wheels[0].hashes == (("sha256", "a" * 64),)
 
         text = write_requirements_with_hashes(_lock_from(lock))
+
         assert text == f"foo==1.0 \\\n    --hash=sha256:{'a' * 64}\n"
 
     def test_diverging_requires_python_drops_field(self) -> None:
@@ -4559,20 +4232,18 @@ class TestBuildTargetLock:
             hashes=(("sha256", "c" * 64),),
             size=1024,
         )
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), wheel_a), (Version("1.0"), wheel_b)]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel_a, wheel_b)
+
         assert pin.requires_python is None
 
     def test_index_pin_raises_when_serving_index_unconfigured(self) -> None:
         """A serving index not among the configured indexes raises."""
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
             listing_indexes={"foo": "gone"},
         )
+
         with pytest.raises(
             LookupError, match=r"foo==1\.0: serving index 'gone'.*primary"
         ):
@@ -4594,17 +4265,17 @@ class TestBuildTargetLock:
             hashes=(("md5", "x" * 32),),
             size=None,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
+        lock = _lock_from_listing(wheel)
+
         with pytest.raises(MissingHashError, match="sha256"):
             write_requirements_with_hashes(_lock_from(lock))
 
     def test_files_without_requires_python_drop_field(self) -> None:
         wheel = _wheel_file(requires_python=None)
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.requires_python is None
 
 
@@ -4612,12 +4283,8 @@ class TestMissingHashFormatAware:
     """The hash requirement is enforced per output format, not at build."""
 
     def test_build_tolerates_hashless_artifact(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(sha256=None))]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+        pin = _pin_from_listing(_wheel_file(sha256=None))
+
         assert pin.wheels[0].hashes == ()
 
     def test_build_drops_unacceptable_algorithm(self) -> None:
@@ -4631,33 +4298,26 @@ class TestMissingHashFormatAware:
             hashes=(("md5", "x" * 32),),
             size=None,
         )
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
-        pin = lock.pins["foo"]
-        assert isinstance(pin, IndexPin)
+
+        pin = _pin_from_listing(wheel)
+
         assert pin.wheels[0].hashes == ()
 
     def test_without_hashes_emits_hashless_pin(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(sha256=None))]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        lock = _lock_from_listing(_wheel_file(sha256=None))
         text = write_requirements_without_hashes(_lock_from(lock))
+
         assert text.strip() == "foo==1.0"
 
     def test_with_hashes_raises_on_hashless_pin(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(sha256=None))]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        lock = _lock_from_listing(_wheel_file(sha256=None))
+
         with pytest.raises(MissingHashError, match="no acceptable hash"):
             write_requirements_with_hashes(_lock_from(lock))
 
     def test_pylock_raises_on_hashless_pin(self) -> None:
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file(sha256=None))]}
-        )
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+        lock = _lock_from_listing(_wheel_file(sha256=None))
+
         with pytest.raises(MissingHashError):
             write_lock(_lock_from(lock))
 
@@ -4669,8 +4329,8 @@ class TestMissingHashFormatAware:
             "hashes": {"sha256": "0123abcd\nbar==2.0"},
         }
         (wheel,) = read_listing({"files": [entry]}, "foo")
-        provider = _FakeProvider(listings={"foo": [(Version("1.0"), wheel)]})
-        lock = build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
+        lock = _lock_from_listing(wheel)
 
         with pytest.raises(MissingHashError, match="no acceptable hash"):
             write_requirements_with_hashes(_lock_from(lock))
@@ -4713,7 +4373,7 @@ class TestPublishedDigestValidation:
     def test_invalid_digest_preserves_destination(
         self,
         tmp_path: Path,
-        writer: Callable[..., str],
+        writer: _LockWriter,
         kind: str,
         algorithm: str,
         digest: str,
@@ -4730,7 +4390,7 @@ class TestPublishedDigestValidation:
         assert list(tmp_path.iterdir()) == [destination]
 
     def test_invalid_secondary_digest_is_rejected(
-        self, tmp_path: Path, writer: Callable[..., str], kind: str
+        self, tmp_path: Path, writer: _LockWriter, kind: str
     ) -> None:
         pin = _pin_with_hashes(kind, (("sha256", "a" * 64), ("sha512", "not-a-digest")))
         destination = tmp_path / "pylock.toml"
@@ -4756,7 +4416,7 @@ class TestPublishedDigestValidation:
     def test_hex_digest_is_preserved(
         self,
         tmp_path: Path,
-        writer: Callable[..., str],
+        writer: _LockWriter,
         kind: str,
         algorithm: str,
         digest: str,
@@ -4768,8 +4428,12 @@ class TestPublishedDigestValidation:
         assert destination.read_text(encoding="utf-8") == text
 
         if writer is write_lock:
-            package = tomllib.loads(text)["packages"][0]
-            artifact = package["wheels"][0] if kind == "wheel" else package[kind]
+            package = _only_package(text)
+            artifact = (
+                only_table(package, "wheels")
+                if kind == "wheel"
+                else table(package, kind)
+            )
             assert artifact["hashes"] == {algorithm: digest}
         elif kind == "archive":
             assert (
@@ -4805,63 +4469,30 @@ def test_without_hashes_ignores_unemitted_index_digests(kind: str) -> None:
 class TestDirectoryFields:
     """PEP 751 ``packages.directory`` editable + subdirectory emission."""
 
-    def test_editable_emitted_when_true(self, tmp_path: Path) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": LocalPin(
-                            name="foo",
-                            version="1.0",
-                            path=str(tmp_path),
-                            editable=True,
-                        )
-                    }
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["directory"]["editable"] is True
+    def test_directory_defaults(self, tmp_path: Path) -> None:
+        pin = LocalPin("foo", "1.0", str(tmp_path))
+        text = write_lock(LockInput(targets=_one({"foo": pin})))
+        directory = _only_package(text, "directory")
 
-    def test_editable_false_by_default(self, tmp_path: Path) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(tmp_path))}
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["directory"]["editable"] is False
+        assert directory["editable"] is False
+        assert "subdirectory" not in directory
 
-    def test_subdirectory_emitted(self, tmp_path: Path) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": LocalPin(
-                            name="foo",
-                            version="1.0",
-                            path=str(tmp_path),
-                            subdirectory="pkg/lib",
-                        )
-                    }
-                )
-            )
+    @pytest.mark.parametrize("editable", [False, True])
+    @pytest.mark.parametrize("subdirectory", [None, "pkg/lib"])
+    def test_directory_fields(
+        self, tmp_path: Path, subdirectory: str | None, *, editable: bool
+    ) -> None:
+        pin = LocalPin(
+            "foo", "1.0", str(tmp_path), editable=editable, subdirectory=subdirectory
         )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["directory"]["subdirectory"] == "pkg/lib"
+        text = write_lock(LockInput(targets=_one({"foo": pin})))
+        directory = _only_package(text, "directory")
 
-    def test_subdirectory_omitted_when_none(self, tmp_path: Path) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(tmp_path))}
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert "subdirectory" not in data["packages"][0]["directory"]
+        assert directory["editable"] is editable
+        if subdirectory is None:
+            assert "subdirectory" not in directory
+        else:
+            assert directory["subdirectory"] == subdirectory
 
     def test_discriminator_separates_editable(self) -> None:
         editable = LocalPin(name="foo", version="1.0", path="/a", editable=True)
@@ -4874,87 +4505,59 @@ class TestDirectoryFields:
         assert _pin_discriminator(sub) != _pin_discriminator(plain)
 
     def test_per_target_editable_diverges(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_targets(
-                    (
-                        _target("3.10"),
-                        {
-                            "foo": LocalPin(
-                                name="foo", version="1.0", path="/a", editable=True
-                            )
-                        },
-                    ),
-                    (
-                        _target("3.11"),
-                        {
-                            "foo": LocalPin(
-                                name="foo", version="1.0", path="/a", editable=False
-                            )
-                        },
-                    ),
-                )
-            )
+        editable = LocalPin("foo", "1.0", "/a", editable=True)
+        plain = LocalPin("foo", "1.0", "/a", editable=False)
+        targets = _targets(
+            (_target("3.10"), {"foo": editable}),
+            (_target("3.11"), {"foo": plain}),
         )
-        data = tomllib.loads(text)
-        assert len(data["packages"]) == 2
+        text = write_lock(LockInput(targets=targets))
+        lock = Pylock.from_dict(toml_io.loads(text))
+
+        assert len(lock.packages) == 2
+        for row in targets.values():
+            environment = marker_environment(row.target.marker_env)
+            ((package, _),) = lock.select(environment=environment)
+
+            assert package.directory is not None
+            assert package.directory.editable is (row.target.python_version == "3.10")
 
 
-class TestVcsRequestedRevision:
-    """PEP 751 ``packages.vcs.requested-revision`` emission."""
+@pytest.mark.parametrize("revision", [None, "v2.1.0"])
+def test_vcs_requested_revision(revision: str | None) -> None:
+    repo = "https://example.org/x/y.git"
+    pin = VcsPin("foo", "1.0", repo, repo, "a" * 40, requested_revision=revision)
 
-    def test_requested_revision_emitted(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": VcsPin(
-                            name="foo",
-                            version="1.0",
-                            repo_url="https://github.com/x/y.git",
-                            bare_repo_url="https://github.com/x/y.git",
-                            commit_id="a" * 40,
-                            requested_revision="v2.1.0",
-                        ),
-                    }
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["vcs"]["requested-revision"] == "v2.1.0"
+    text = write_lock(LockInput(targets=_one({"foo": pin})))
+    vcs = _only_package(text, "vcs")
 
-    def test_requested_revision_omitted_when_none(self) -> None:
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {
-                        "foo": VcsPin(
-                            name="foo",
-                            version="1.0",
-                            repo_url="https://github.com/x/y.git",
-                            bare_repo_url="https://github.com/x/y.git",
-                            commit_id="a" * 40,
-                        ),
-                    }
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert "requested-revision" not in data["packages"][0]["vcs"]
+    if revision is None:
+        assert "requested-revision" not in vcs
+    else:
+        assert vcs["requested-revision"] == revision
+
+
+def _single_file_lock(
+    artifact: WheelArtifact | SdistArtifact, index: str = "pypi"
+) -> LockInput:
+    if isinstance(artifact, WheelArtifact):
+        pin = IndexPin("foo", "1.0", index, wheels=(artifact,))
+    else:
+        pin = IndexPin("foo", "1.0", index, sdist=artifact)
+
+    return LockInput(targets=_one({"foo": pin}))
+
+
+def _only_artifact(text: str, artifact: WheelArtifact | SdistArtifact) -> Table:
+    package = _only_package(text)
+    if isinstance(artifact, WheelArtifact):
+        return only_table(package, "wheels")
+
+    return table(package, "sdist")
 
 
 class TestArtifactSize:
     """PEP 751 ``packages.wheels/sdist.size`` emission."""
-
-    @staticmethod
-    def _pin_with_artifact(artifact: WheelArtifact | SdistArtifact) -> IndexPin:
-        return IndexPin(
-            name="foo",
-            version="1.0",
-            index="pypi",
-            wheels=(artifact,) if isinstance(artifact, WheelArtifact) else (),
-            sdist=artifact if isinstance(artifact, SdistArtifact) else None,
-        )
 
     @pytest.mark.parametrize(
         "artifact_factory",
@@ -4972,10 +4575,8 @@ class TestArtifactSize:
         output.write_text("existing lock", encoding="utf-8")
 
         with pytest.raises(LockValidationError, match="size must be non-negative"):
-            write_lock(
-                LockInput(targets=_one({"foo": self._pin_with_artifact(artifact)})),
-                output_path=output,
-            )
+            write_lock(_single_file_lock(artifact), output_path=output)
+
         assert output.read_text(encoding="utf-8") == "existing lock"
 
     @pytest.mark.parametrize(
@@ -4992,17 +4593,9 @@ class TestArtifactSize:
         artifact = artifact_factory()
         artifact.size = size
 
-        package = tomllib.loads(
-            write_lock(
-                LockInput(targets=_one({"foo": self._pin_with_artifact(artifact)}))
-            )
-        )["packages"][0]
-        record = (
-            package["wheels"][0]
-            if isinstance(artifact, WheelArtifact)
-            else package["sdist"]
-        )
-        assert record["size"] == size
+        text = write_lock(_single_file_lock(artifact))
+
+        assert _only_artifact(text, artifact)["size"] == size
 
 
 class TestUploadTime:
@@ -5034,13 +4627,14 @@ class TestUploadTime:
         text = write_lock(LockInput(targets=_one({"foo": pin})), output_path=output)
         assert output.read_text() == text
 
-        package = tomllib.loads(text)["packages"][0]
-        for record in (package["wheels"][0], package["sdist"]):
+        package = _only_package(text)
+        for record in (only_table(package, "wheels"), table(package, "sdist")):
             assert ("path" in record) == local
             if timestamp is None:
                 assert "upload-time" not in record
             else:
                 emitted = record["upload-time"]
+                assert isinstance(emitted, datetime)
                 assert emitted == timestamp
                 assert emitted.utcoffset() == timedelta(0)
 
@@ -5084,206 +4678,116 @@ class TestUploadTime:
         artifact = artifact_factory()
         artifact.upload_time = timestamp
         artifact.local_path = tmp_path / artifact.filename if local else None
-        pin = IndexPin(
-            name="foo",
-            version="1.0",
-            index="pypi",
-            wheels=(artifact,) if isinstance(artifact, WheelArtifact) else (),
-            sdist=artifact if isinstance(artifact, SdistArtifact) else None,
-        )
         output = tmp_path / "pylock.toml"
 
         with pytest.raises(LockValidationError, match=message):
-            write_lock(LockInput(targets=_one({"foo": pin})), output_path=output)
+            write_lock(_single_file_lock(artifact), output_path=output)
+
         assert not output.exists()
 
-    def test_wheel_upload_time_emitted(self) -> None:
-        ts = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
-        pin = IndexPin(
-            name="foo",
-            version="1.0",
-            index="pypi",
-            wheels=(
-                WheelArtifact(
-                    filename="foo-1.0-py3-none-any.whl",
-                    url="https://example.com/foo-1.0-py3-none-any.whl",
-                    hashes=(("sha256", "a" * 64),),
-                    upload_time=ts,
-                ),
-            ),
-        )
-        text = write_lock(LockInput(targets=_one({"foo": pin})))
-        data = tomllib.loads(text)
-        assert data["packages"][0]["wheels"][0]["upload-time"] == ts
+    @pytest.mark.parametrize(
+        "artifact_factory",
+        [make_wheel_artifact, make_sdist_artifact],
+        ids=["wheel", "sdist"],
+    )
+    def test_upload_time_without_size(
+        self, artifact_factory: Callable[[], WheelArtifact | SdistArtifact]
+    ) -> None:
+        artifact = artifact_factory()
+        artifact.size = None
+        artifact.upload_time = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
 
-    def test_sdist_upload_time_emitted(self) -> None:
-        ts = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc)
-        pin = IndexPin(
-            name="foo",
-            version="1.0",
-            index="pypi",
-            sdist=SdistArtifact(
-                filename="foo-1.0.tar.gz",
-                url="https://example.com/foo-1.0.tar.gz",
-                hashes=(("sha256", "b" * 64),),
-                upload_time=ts,
-            ),
-        )
-        text = write_lock(LockInput(targets=_one({"foo": pin})))
-        data = tomllib.loads(text)
-        assert data["packages"][0]["sdist"]["upload-time"] == ts
+        text = write_lock(_single_file_lock(artifact))
+        record = _only_artifact(text, artifact)
 
-    def test_upload_time_omitted_when_none(self) -> None:
-        text = write_lock(LockInput(targets=_one({"foo": _index_pin()})))
-        data = tomllib.loads(text)
-        assert "upload-time" not in data["packages"][0]["wheels"][0]
-        assert "upload-time" not in data["packages"][0]["sdist"]
+        assert record["upload-time"] == artifact.upload_time
+        assert "size" not in record
 
 
 class TestRelativeDirectoryPath:
     """PEP 751: ``packages.directory.path`` is relative to the lock file (#6)."""
 
-    def test_path_inside_lock_dir_is_relative(self, tmp_path: Path) -> None:
-        src = tmp_path / "libs" / "foo"
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(src))}
-                )
-            ),
-            output_path=tmp_path / "pylock.toml",
-        )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["directory"]["path"] == "libs/foo"
+    @pytest.mark.parametrize(
+        ("source", "destination", "expected"),
+        [("libs/foo", ".", "libs/foo"), ("src/foo", "locks", "../src/foo")],
+    )
+    def test_path_is_relative_to_the_output(
+        self, tmp_path: Path, source: str, destination: str, expected: str
+    ) -> None:
+        pin = LocalPin("foo", "1.0", str(tmp_path / source))
+        directory = tmp_path / destination
+        directory.mkdir(exist_ok=True)
 
-    def test_path_outside_lock_dir_uses_parent_prefix(self, tmp_path: Path) -> None:
-        src = tmp_path / "src" / "foo"
-        out_dir = tmp_path / "locks"
-        out_dir.mkdir()
         text = write_lock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(src))}
-                )
-            ),
-            output_path=out_dir / "pylock.toml",
+            LockInput(targets=_one({"foo": pin})), output_path=directory / "pylock.toml"
         )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["directory"]["path"] == "../src/foo"
+
+        assert _only_package(text, "directory")["path"] == expected
 
     def test_no_output_path_relativizes_to_cwd(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
-        src = tmp_path / "pkg"
-        text = write_lock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(src))}
-                )
-            )
-        )
-        data = tomllib.loads(text)
-        assert data["packages"][0]["directory"]["path"] == "pkg"
+        pin = LocalPin("foo", "1.0", str(tmp_path / "pkg"))
+
+        text = write_lock(LockInput(targets=_one({"foo": pin})))
+
+        assert _only_package(text, "directory")["path"] == "pkg"
 
     def test_build_pylock_honours_explicit_lock_dir(self, tmp_path: Path) -> None:
-        src = tmp_path / "a" / "b" / "foo"
-        pylock = build_pylock(
-            LockInput(
-                targets=_one(
-                    {"foo": LocalPin(name="foo", version="1.0", path=str(src))}
-                )
-            ),
-            lock_dir=tmp_path / "a",
-        )
-        directory = pylock.packages[0].directory
+        pin = LocalPin("foo", "1.0", str(tmp_path / "a/b/foo"))
+        lock = LockInput(targets=_one({"foo": pin}))
+
+        directory = build_pylock(lock, lock_dir=tmp_path / "a").packages[0].directory
+
         assert directory is not None
         assert directory.path == "b/foo"
 
 
 class TestRelativeArtifactPath:
-    """PEP 751: local wheel/sdist artefacts become relative paths (#22).
+    """Local files use paths relative to the lock, remote files retain their URLs."""
 
-    A local artefact carries its filesystem path in ``local_path``;
-    the writer emits that as a relative ``path`` rather than reversing
-    the ``file:`` URL, which is lossy across platforms.
-    """
+    @pytest.mark.parametrize(
+        ("artifact_factory", "source", "destination", "prefix"),
+        [
+            (make_wheel_artifact, "wheels", ".", "wheels"),
+            (make_sdist_artifact, "dist", ".", "dist"),
+            (make_wheel_artifact, "wheelhouse", "build/locks", "../../wheelhouse"),
+            (make_sdist_artifact, "sources", "build/locks", "../../sources"),
+        ],
+        ids=["wheel", "sdist", "outside-wheel", "outside-sdist"],
+    )
+    def test_local_file_path(
+        self,
+        tmp_path: Path,
+        artifact_factory: Callable[[], WheelArtifact | SdistArtifact],
+        source: str,
+        destination: str,
+        prefix: str,
+    ) -> None:
+        artifact = artifact_factory()
+        artifact.local_path = tmp_path / source / artifact.filename
+        artifact.url = artifact.local_path.as_uri()
+        directory = tmp_path / destination
+        directory.mkdir(parents=True, exist_ok=True)
+        lock = _single_file_lock(artifact, "https://example.org/simple/")
 
-    def test_local_wheel_emitted_as_relative_path(self, tmp_path: Path) -> None:
-        wheel_path = tmp_path / "wheels" / "foo-1.0-py3-none-any.whl"
-        pin = IndexPin(
-            name="foo",
-            version="1.0",
-            index="https://example.com/simple/",
-            wheels=(
-                WheelArtifact(
-                    filename="foo-1.0-py3-none-any.whl",
-                    url=wheel_path.as_uri(),
-                    hashes=(("sha256", "a" * 64),),
-                    local_path=wheel_path,
-                ),
-            ),
-        )
-        text = write_lock(
-            LockInput(targets=_one({"foo": pin})), output_path=tmp_path / "pylock.toml"
-        )
-        wheel = tomllib.loads(text)["packages"][0]["wheels"][0]
-        assert wheel["path"] == "wheels/foo-1.0-py3-none-any.whl"
-        assert "url" not in wheel
+        text = write_lock(lock, output_path=directory / "pylock.toml")
+        record = _only_artifact(text, artifact)
 
-    def test_local_sdist_emitted_as_relative_path(self, tmp_path: Path) -> None:
-        sdist_path = tmp_path / "dist" / "foo-1.0.tar.gz"
-        pin = IndexPin(
-            name="foo",
-            version="1.0",
-            index="https://example.com/simple/",
-            sdist=SdistArtifact(
-                filename="foo-1.0.tar.gz",
-                url=sdist_path.as_uri(),
-                hashes=(("sha256", "b" * 64),),
-                local_path=sdist_path,
-            ),
-        )
-        text = write_lock(
-            LockInput(targets=_one({"foo": pin})), output_path=tmp_path / "pylock.toml"
-        )
-        sdist = tomllib.loads(text)["packages"][0]["sdist"]
-        assert sdist["path"] == "dist/foo-1.0.tar.gz"
-        assert "url" not in sdist
+        assert record["path"] == f"{prefix}/{artifact.filename}"
+        assert "url" not in record
 
     def test_remote_artifacts_keep_url(self, tmp_path: Path) -> None:
         text = write_lock(
             LockInput(targets=_one({"foo": _index_pin()})),
             output_path=tmp_path / "pylock.toml",
         )
-        package = tomllib.loads(text)["packages"][0]
-        assert package["wheels"][0]["url"].startswith("https://")
-        assert "path" not in package["wheels"][0]
-        assert package["sdist"]["url"].startswith("https://")
-        assert "path" not in package["sdist"]
+        package = _only_package(text)
 
-    def test_local_artifact_outside_lock_dir(self, tmp_path: Path) -> None:
-        wheel_path = tmp_path / "wheelhouse" / "foo-1.0-py3-none-any.whl"
-        out_dir = tmp_path / "build" / "locks"
-        out_dir.mkdir(parents=True)
-        pin = IndexPin(
-            name="foo",
-            version="1.0",
-            index="https://example.com/simple/",
-            wheels=(
-                WheelArtifact(
-                    filename="foo-1.0-py3-none-any.whl",
-                    url=wheel_path.as_uri(),
-                    hashes=(("sha256", "a" * 64),),
-                    local_path=wheel_path,
-                ),
-            ),
-        )
-        text = write_lock(
-            LockInput(targets=_one({"foo": pin})), output_path=out_dir / "pylock.toml"
-        )
-        wheel = tomllib.loads(text)["packages"][0]["wheels"][0]
-        assert wheel["path"] == "../../wheelhouse/foo-1.0-py3-none-any.whl"
+        for artifact in (only_table(package, "wheels"), table(package, "sdist")):
+            assert string(artifact, "url").startswith("https://")
+            assert "path" not in artifact
 
 
 def _string_leaves(value: object, prefix: str = "") -> Iterator[tuple[str, str]]:
@@ -5305,7 +4809,7 @@ class TestPortablePaths:
     a difference between the keys comes from the emitter, not the input.
     """
 
-    def _lock(self, tmp_path: Path) -> dict[str, Any]:
+    def _lock(self, tmp_path: Path) -> Table:
         """Return the parsed lock for one pin of every source shape."""
         store = tmp_path / "store"
         wheel = store / "myindex-1.0-py3-none-any.whl"
@@ -5354,14 +4858,14 @@ class TestPortablePaths:
         text = write_lock(
             LockInput(targets=_one(pins)), output_path=tmp_path / "pylock.toml"
         )
-        return tomllib.loads(text)
+        return toml_io.loads(text)
 
     def _on_disk_keys(self, tmp_path: Path) -> tuple[set[str], set[str]]:
         """Return the keys naming ``store``, split into relative and absolute."""
         prefix = (tmp_path / "store").as_uri()
         relative: set[str] = set()
         absolute: set[str] = set()
-        for package in self._lock(tmp_path)["packages"]:
+        for package in tables(self._lock(tmp_path), "packages"):
             for key, value in _string_leaves(package):
                 if value.startswith(prefix):
                     absolute.add(key)
@@ -5408,7 +4912,7 @@ class TestArchiveRequirementsHashes:
     def test_unusable_hash_preserves_output(
         self,
         tmp_path: Path,
-        write: Callable[..., str],
+        write: _LockWriter,
         hashes: tuple[tuple[str, str], ...],
     ) -> None:
         destination = tmp_path / "requirements.txt"
@@ -5438,7 +4942,7 @@ class TestArchiveRequirementsHashes:
         ],
     )
     def test_recognized_fragment_hash_retained(
-        self, write: Callable[..., str], algorithm: str, length: int
+        self, write: _LockWriter, algorithm: str, length: int
     ) -> None:
         digest = "a" * length
         pin = ArchivePin(
@@ -5796,47 +5300,40 @@ Version: 1.0
 
 class TestDependencyGraph:
     def test_base_deps_filtered_to_locked(self) -> None:
-        provider = _FakeProvider(
-            listings={
-                name: [(Version("1.0"), _wheel_file(name))]
-                for name in ("foo", "bar", "baz")
-            },
+        provider = _LockProvider(
+            listings={name: [_wheel_file(name)] for name in ("foo", "bar", "baz")},
             deps_cache={
-                ("foo", Version("1.0")): dict.fromkeys(["bar", "missing"]),
+                ("foo", Version("1.0")): {"bar": None, "missing": None},
                 ("bar", Version("1.0")): {},
             },
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
             {"foo": Version("1.0"), "bar": Version("1.0"), "baz": Version("1.0")},
             resolved_keys=("foo", "bar", "baz"),
         )
-        # ``missing`` is not locked, so it is dropped; bar and baz have no
-        # locked dependencies, so they are absent from the graph.  These
-        # are all base (unconditional) edges, so both graphs agree.
+
+        # Missing pins and empty adjacency lists stay out of both graphs.
         assert lock.dependencies == {"foo": ("bar",)}
         assert lock.base_dependencies == {"foo": ("bar",)}
 
     def test_activated_extra_edges_join_graph(self) -> None:
-        provider = _FakeProvider(
-            listings={
-                name: [(Version("1.0"), _wheel_file(name))]
-                for name in ("foo", "plugin")
-            },
+        provider = _LockProvider(
+            listings={name: [_wheel_file(name)] for name in ("foo", "plugin")},
             deps_cache={("foo", Version("1.0")): {}},
-            extra_deps_map={
-                ("foo", Version("1.0")): {"cli": dict.fromkeys(["plugin"])}
-            },
+            extra_deps_map={("foo", Version("1.0")): {"cli": {"plugin": None}}},
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
             {"foo": Version("1.0"), "plugin": Version("1.0")},
             resolved_keys=("foo", "foo[cli]", "foo[doc]", "plugin"),
         )
+
         assert lock.dependencies == {"foo": ("plugin",)}
-        # plugin is pulled only by the cli extra, so it is not a base edge.
         assert lock.base_dependencies == {}
 
     def test_umbrella_extra_drops_self_edge(self) -> None:
@@ -5926,8 +5423,8 @@ class TestDependencyGraph:
                 )
             )
         )
-        data = tomllib.loads(text)
-        by_name = {p["name"]: p for p in data["packages"]}
+        by_name = named_packages(toml_io.loads(text))
+
         assert by_name["foo"]["dependencies"] == [{"name": "bar"}]
         assert "dependencies" not in by_name["bar"]
 
@@ -5946,8 +5443,8 @@ class TestDependencyGraph:
             ),
             output_path=tmp_path / "pylock.toml",
         )
-        data = tomllib.loads(text)
-        by_name = {p["name"]: p for p in data["packages"]}
+        by_name = named_packages(toml_io.loads(text))
+
         assert by_name["foo"]["dependencies"] == [{"name": "bar"}]
 
     def test_entry_covering_two_targets_unions_edges(self) -> None:
@@ -5973,8 +5470,8 @@ class TestDependencyGraph:
                 }
             )
         )
-        data = tomllib.loads(text)
-        by_name = {p["name"]: p for p in data["packages"]}
+        by_name = named_packages(toml_io.loads(text))
+
         assert by_name["foo"]["dependencies"] == [{"name": "bar"}, {"name": "baz"}]
 
 
@@ -6057,12 +5554,16 @@ class TestMainGroupAcrossTargets:
         assert package.marker is not None
 
         for target in gated:
-            env = {**target.marker_env, "extras": frozenset()}
+            env = target.env_with_membership()
+            assert not package.marker.evaluate(env)
             assert package.marker.evaluate(
                 {**env, "dependency_groups": frozenset({"default"})}
             )
+
+        for target in ungated:
+            env = target.env_with_membership()
             assert not package.marker.evaluate(
-                {**env, "dependency_groups": frozenset()}
+                {**env, "dependency_groups": frozenset({"default"})}
             )
 
 
@@ -6076,27 +5577,19 @@ class TestMembershipGates:
     """
 
     @staticmethod
-    def _provider(
-        names: Sequence[str],
-        deps_cache: dict[tuple[str, Version], dict[str, object]] | None = None,
-        extra_deps_map: dict[tuple[str, Version], dict[str, dict[str, object]]]
-        | None = None,
-    ) -> _FakeProvider:
-        return _FakeProvider(
-            listings={name: [(Version("1.0"), _wheel_file(name))] for name in names},
-            deps_cache=deps_cache,
-            extra_deps_map=extra_deps_map,
+    def _provider(dependencies: Mapping[str, tuple[str, ...]]) -> _LockProvider:
+        """Use one release per package so only the dependency edges vary."""
+        return _LockProvider(
+            listings={name: [_wheel_file(name)] for name in dependencies},
+            deps_cache={
+                (name, Version("1.0")): dict.fromkeys(required)
+                for name, required in dependencies.items()
+            },
         )
 
     def test_extra_only_package_and_its_transitive_dep_are_gated(self) -> None:
-        provider = self._provider(
-            ("core", "mytool", "subtool"),
-            deps_cache={
-                ("core", Version("1.0")): {},
-                ("mytool", Version("1.0")): dict.fromkeys(["subtool"]),
-                ("subtool", Version("1.0")): {},
-            },
-        )
+        provider = self._provider({"core": (), "mytool": ("subtool",), "subtool": ()})
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -6104,6 +5597,7 @@ class TestMembershipGates:
             base_roots=frozenset({"core"}),
             selector_roots={("extra", "cli"): frozenset({"mytool"})},
         )
+
         assert lock.package_gates == {
             "core": (BASE_MEMBER,),
             "mytool": (("extra", "cli"),),
@@ -6111,13 +5605,8 @@ class TestMembershipGates:
         }
 
     def test_group_only_package_gates_on_dependency_groups(self) -> None:
-        provider = self._provider(
-            ("core", "mydev"),
-            deps_cache={
-                ("core", Version("1.0")): {},
-                ("mydev", Version("1.0")): {},
-            },
-        )
+        provider = self._provider({"core": (), "mydev": ()})
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -6126,6 +5615,7 @@ class TestMembershipGates:
             selector_roots={("group", "dev"): frozenset({"mydev"})},
         )
         pylock = build_pylock(_lock_from(lock))
+
         assert {
             str(pkg.name): str(pkg.marker) if pkg.marker else None
             for pkg in pylock.packages
@@ -6133,9 +5623,8 @@ class TestMembershipGates:
 
     def test_package_two_selectors_reach_disjoins_both(self) -> None:
         """Reached by an extra and a group: either selection installs it."""
-        provider = self._provider(
-            ("shared",), deps_cache={("shared", Version("1.0")): {}}
-        )
+        provider = self._provider({"shared": ()})
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -6148,6 +5637,7 @@ class TestMembershipGates:
         )
         pylock = build_pylock(_lock_from(lock))
         (package,) = pylock.packages
+
         assert str(package.marker) == ('"dev" in dependency_groups or "cli" in extras')
 
     def test_extras_proxy_gates_only_what_the_extra_adds(self) -> None:
@@ -6157,16 +5647,11 @@ class TestMembershipGates:
         extra's proxy adds to; only what ``fancy`` brings is the extra's
         alone.
         """
-        provider = self._provider(
-            ("foo", "fancy-lib"),
-            deps_cache={
-                ("foo", Version("1.0")): {},
-                ("fancy-lib", Version("1.0")): {},
-            },
-            extra_deps_map={
-                ("foo", Version("1.0")): {"fancy": dict.fromkeys(["fancy-lib"])}
-            },
-        )
+        provider = self._provider({"foo": (), "fancy-lib": ()})
+        provider.extra_deps_map[("foo", Version("1.0"))] = {
+            "fancy": {"fancy-lib": None}
+        }
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -6174,6 +5659,7 @@ class TestMembershipGates:
             base_roots=frozenset({"foo"}),
             selector_roots={("extra", "cli"): frozenset({"foo", "foo[fancy]"})},
         )
+
         assert lock.package_gates == {
             "foo": (("extra", "cli"), BASE_MEMBER),
             "fancy-lib": (("extra", "cli"),),
@@ -6182,13 +5668,9 @@ class TestMembershipGates:
     def test_base_dependency_reached_through_a_cycle_is_gated_as_base(self) -> None:
         """A dependency cycle in the base closure terminates the walk."""
         provider = self._provider(
-            ("core", "loop", "mytool"),
-            deps_cache={
-                ("core", Version("1.0")): dict.fromkeys(["loop"]),
-                ("loop", Version("1.0")): dict.fromkeys(["core"]),
-                ("mytool", Version("1.0")): dict.fromkeys(["loop"]),
-            },
+            {"core": ("loop",), "loop": ("core",), "mytool": ("loop",)}
         )
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -6196,6 +5678,7 @@ class TestMembershipGates:
             base_roots=frozenset({"core"}),
             selector_roots={("extra", "cli"): frozenset({"mytool"})},
         )
+
         assert lock.package_gates == {
             "core": (("extra", "cli"), BASE_MEMBER),
             "loop": (("extra", "cli"), BASE_MEMBER),
@@ -6204,10 +5687,8 @@ class TestMembershipGates:
 
     def test_unpinned_dependency_is_skipped(self) -> None:
         """A dep name the resolve did not pin cannot be gated."""
-        provider = self._provider(
-            ("mytool",),
-            deps_cache={("mytool", Version("1.0")): dict.fromkeys(["ghost"])},
-        )
+        provider = self._provider({"mytool": ("ghost",)})
+
         lock = build_target_lock(
             provider,
             _HOST,
@@ -6215,6 +5696,7 @@ class TestMembershipGates:
             base_roots=frozenset(),
             selector_roots={("extra", "cli"): frozenset({"mytool"})},
         )
+
         assert set(lock.package_gates) == {"mytool"}
 
     def test_base_roots_alone_still_record_the_base_member(self) -> None:
@@ -6223,15 +5705,19 @@ class TestMembershipGates:
         The writer needs it whenever the lock names the project's own
         dependencies, which it can do with no group selected at all.
         """
-        provider = self._provider(("core",), deps_cache={("core", Version("1.0")): {}})
+        provider = self._provider({"core": ()})
+
         lock = build_target_lock(
             provider, _HOST, {"core": Version("1.0")}, base_roots=frozenset({"core"})
         )
+
         assert lock.package_gates == {"core": (BASE_MEMBER,)}
 
     def test_no_roots_at_all_leave_the_map_empty(self) -> None:
-        provider = self._provider(("core",), deps_cache={("core", Version("1.0")): {}})
+        provider = self._provider({"core": ()})
+
         lock = build_target_lock(provider, _HOST, {"core": Version("1.0")})
+
         assert lock.package_gates == {}
 
     def test_selector_roots_without_base_roots_are_refused(self) -> None:
@@ -6240,7 +5726,8 @@ class TestMembershipGates:
         An empty ``base_roots`` is a project with no dependencies of its
         own, so it cannot double as "the caller did not say".
         """
-        provider = self._provider(("core",), deps_cache={("core", Version("1.0")): {}})
+        provider = self._provider({"core": ()})
+
         with pytest.raises(ValueError, match="need base_roots"):
             build_target_lock(
                 provider,
@@ -6251,19 +5738,14 @@ class TestMembershipGates:
 
     def test_gate_stands_alone_when_every_target_agrees(self) -> None:
         """The selection, not the platform, is what selects the package."""
-        provider = self._provider(
-            ("core", "mytool"),
-            deps_cache={
-                ("core", Version("1.0")): {},
-                ("mytool", Version("1.0")): {},
-            },
-        )
-        pins = dict.fromkeys(("core", "mytool"), Version("1.0"))
+        provider = self._provider({"core": (), "mytool": ()})
+        pins: dict[str, Version] = dict.fromkeys(("core", "mytool"), Version("1.0"))
         roots: dict[tuple[str, str], frozenset[str]] = {
             ("extra", "cli"): frozenset({"mytool"})
         }
         py310 = _target("3.10")
         py311 = _target("3.11")
+
         lock_input = LockInput(
             targets={
                 t.label: build_target_lock(
@@ -6278,6 +5760,7 @@ class TestMembershipGates:
             extras=("cli",),
         )
         pylock = build_pylock(lock_input)
+
         assert {
             str(pkg.name): str(pkg.marker) if pkg.marker else None
             for pkg in pylock.packages
@@ -6289,16 +5772,11 @@ class TestMembershipGates:
         The selection clause joins that target's marker, so an installer
         on the other target leaves the package out however it selects.
         """
-        provider = self._provider(
-            ("core", "mytool"),
-            deps_cache={
-                ("core", Version("1.0")): {},
-                ("mytool", Version("1.0")): {},
-            },
-        )
-        pins = dict.fromkeys(("core", "mytool"), Version("1.0"))
+        provider = self._provider({"core": (), "mytool": ()})
+        pins: dict[str, Version] = dict.fromkeys(("core", "mytool"), Version("1.0"))
         py310 = _target("3.10")
         py311 = _target("3.11")
+
         lock_input = LockInput(
             targets={
                 py310.label: build_target_lock(
@@ -6323,6 +5801,7 @@ class TestMembershipGates:
             str(pkg.name): str(pkg.marker) if pkg.marker else None
             for pkg in pylock.packages
         }
+
         assert markers["core"] is None
         assert markers["mytool"] == (
             'platform_machine == "x86_64" and sys_platform == "linux"'
@@ -6567,13 +6046,14 @@ class TestLockPruneObservability:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The line reflects the provider's ``tag_excluded_wheel_count`` reading."""
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
             tag_excluded_counts={("foo", Version("1.0")): 3},
         )
         with caplog.at_level(logging.DEBUG, logger=_BUILDER_LOGGER):
             build_target_lock(provider, _HOST, {"foo": Version("1.0")})
         messages = [r.getMessage() for r in caplog.records if r.name == _BUILDER_LOGGER]
+
         assert len(messages) == 1
         assert "foo" in messages[0]
         assert "3" in messages[0]
@@ -6582,11 +6062,12 @@ class TestLockPruneObservability:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A package with a zero count emits no debug line."""
-        provider = _FakeProvider(
-            listings={"foo": [(Version("1.0"), _wheel_file())]},
+        provider = _LockProvider(
+            listings={"foo": [_wheel_file()]},
         )
         with caplog.at_level(logging.DEBUG, logger=_BUILDER_LOGGER):
             build_target_lock(provider, _HOST, {"foo": Version("1.0")})
+
         assert not [r for r in caplog.records if r.name == _BUILDER_LOGGER]
 
 
@@ -6607,6 +6088,17 @@ def _selection_pin(name: str, version: str) -> IndexPin:
     )
 
 
+def _exclusive_extras(*groups: tuple[str, ...]) -> tuple[ConflictSet, ...]:
+    """Allow at most one selected extra in each group."""
+    return tuple(
+        ConflictSet(
+            members=tuple(ConflictMember(ConflictKind.EXTRA, name) for name in group),
+            policy=ConflictPolicy.AT_MOST_ONE,
+        )
+        for group in groups
+    )
+
+
 class TestConflictForkNegatedEmission:
     """A conflict fork's per-package marker negates its conflict co-members.
 
@@ -6618,7 +6110,7 @@ class TestConflictForkNegatedEmission:
     """
 
     _BASE: ClassVar[ResolveTarget] = _target(python_version="3.12")
-    _ENV: ClassVar[dict[str, str]] = dict(_target(python_version="3.12").marker_env)
+    _ENV: ClassVar[Environment] = marker_environment(_BASE.marker_env)
     _CPU: ClassVar[tuple[tuple[str, str], ...]] = (("extra", "cpu"),)
     _GPU: ClassVar[tuple[tuple[str, str], ...]] = (("extra", "gpu"),)
 
@@ -6684,7 +6176,7 @@ class TestConflictForkNegatedEmission:
                 ),
             ),
         )
-        pylock = Pylock.from_dict(tomllib.loads(write_lock(lock_input)))
+        pylock = Pylock.from_dict(toml_io.loads(write_lock(lock_input)))
         package = next(pkg for pkg in pylock.packages if str(pkg.name) == "selected")
         assert package.marker is not None
         _, variables = MarkerSet.from_marker_with_variables(package.marker)
@@ -6703,11 +6195,12 @@ class TestConflictForkNegatedEmission:
                 assert len(str(package.marker).encode()) < len(str(raw).encode())
 
         for environment in environments:
+            markers = marker_environment(environment.marker_env)
             for group in groups:
                 selected = {
                     str(pkg.name)
                     for pkg, _ in pylock.select(
-                        environment=dict(environment.marker_env),  # type: ignore[arg-type]
+                        environment=markers,
                         dependency_groups=[group],
                         extras=(),
                     )
@@ -6723,7 +6216,7 @@ class TestConflictForkNegatedEmission:
                 assert selected == expected
             assert not list(
                 pylock.select(
-                    environment=dict(environment.marker_env),  # type: ignore[arg-type]
+                    environment=markers,
                     dependency_groups=["test", "docs"],
                     extras=(),
                 )
@@ -6750,15 +6243,7 @@ class TestConflictForkNegatedEmission:
             ),
         }
 
-        conflicts = (
-            ConflictSet(
-                members=(
-                    ConflictMember(ConflictKind.EXTRA, "cpu"),
-                    ConflictMember(ConflictKind.EXTRA, "gpu"),
-                ),
-                policy=ConflictPolicy.AT_MOST_ONE,
-            ),
-        )
+        conflicts = _exclusive_extras(("cpu", "gpu"))
 
         text = write_lock(
             LockInput(
@@ -6768,13 +6253,13 @@ class TestConflictForkNegatedEmission:
                 conflicts=conflicts,
             )
         )
-        return Pylock.from_dict(tomllib.loads(text))
+        return Pylock.from_dict(toml_io.loads(text))
 
     def _select(self, pylock: Pylock, extras: list[str]) -> set[str]:
         return {
             str(pkg.name)
             for pkg, _ in pylock.select(
-                environment=self._ENV,  # type: ignore[arg-type]
+                environment=self._ENV,
                 extras=extras,
                 dependency_groups=(),
             )
@@ -6828,7 +6313,7 @@ class TestConflictForkNegatedEmission:
         pylock = self._lock()
         validate_marker_disjointness(
             pylock.packages,
-            environments={"env": self._ENV},
+            environments={"env": self._BASE.marker_env},
             extras=("cpu", "gpu"),
             groups=(),
             exclusive_groups=(),
@@ -6849,22 +6334,7 @@ class TestConflictForkNegatedEmission:
             ),
         }
 
-        conflicts = (
-            ConflictSet(
-                members=(
-                    ConflictMember(ConflictKind.EXTRA, "cpu"),
-                    ConflictMember(ConflictKind.EXTRA, "gpu"),
-                ),
-                policy=ConflictPolicy.AT_MOST_ONE,
-            ),
-            ConflictSet(
-                members=(
-                    ConflictMember(ConflictKind.EXTRA, "mkl"),
-                    ConflictMember(ConflictKind.EXTRA, "openblas"),
-                ),
-                policy=ConflictPolicy.AT_MOST_ONE,
-            ),
-        )
+        conflicts = _exclusive_extras(("cpu", "gpu"), ("mkl", "openblas"))
 
         text = write_lock(
             LockInput(
@@ -6874,7 +6344,7 @@ class TestConflictForkNegatedEmission:
                 conflicts=conflicts,
             )
         )
-        pylock = Pylock.from_dict(tomllib.loads(text))
+        pylock = Pylock.from_dict(toml_io.loads(text))
 
         fast = next(str(p.marker) for p in pylock.packages if str(p.name) == "fast")
         assert '"cpu" in extras' in fast
@@ -6899,22 +6369,7 @@ class TestConflictForkNegatedEmission:
             ),
         }
 
-        conflicts = (
-            ConflictSet(
-                members=(
-                    ConflictMember(ConflictKind.EXTRA, "cpu"),
-                    ConflictMember(ConflictKind.EXTRA, "gpu"),
-                ),
-                policy=ConflictPolicy.AT_MOST_ONE,
-            ),
-            ConflictSet(
-                members=(
-                    ConflictMember(ConflictKind.EXTRA, "mkl"),
-                    ConflictMember(ConflictKind.EXTRA, "openblas"),
-                ),
-                policy=ConflictPolicy.AT_MOST_ONE,
-            ),
-        )
+        conflicts = _exclusive_extras(("cpu", "gpu"), ("mkl", "openblas"))
 
         text = write_lock(
             LockInput(
@@ -6924,7 +6379,7 @@ class TestConflictForkNegatedEmission:
                 conflicts=conflicts,
             )
         )
-        pylock = Pylock.from_dict(tomllib.loads(text))
+        pylock = Pylock.from_dict(toml_io.loads(text))
 
         cpu_marker = next(
             str(p.marker) for p in pylock.packages if str(p.name) == "onnxruntime"
@@ -6935,11 +6390,8 @@ class TestConflictForkNegatedEmission:
         assert self._select(pylock, ["cpu", "mkl"]) == {"onnxruntime"}
 
     def test_three_large_sets_write_lock_within_budget(self) -> None:
-        # Three declared 5-member at-most-one sets, one fork per member
-        # index, so every per-package marker negates 12 co-members.  The
-        # disjointness check binds them through the selection instead of
-        # the full membership powerset, so the lock is written rather
-        # than raising IntractableMarkerSet.
+        # Each draw selects one extra from each set and excludes twelve others.
+        # Enumerating the full membership powerset would exceed the budget.
         sets = [tuple(f"{letter}{i}" for i in range(5)) for letter in ("a", "b", "c")]
         all_names = tuple(name for members in sets for name in members)
         drawn = [tuple(members[i] for members in sets) for i in range(5)]
@@ -6955,15 +6407,7 @@ class TestConflictForkNegatedEmission:
             for i, fork in enumerate(forks)
         }
 
-        conflicts = tuple(
-            ConflictSet(
-                members=tuple(
-                    ConflictMember(ConflictKind.EXTRA, name) for name in members
-                ),
-                policy=ConflictPolicy.AT_MOST_ONE,
-            )
-            for members in sets
-        )
+        conflicts = _exclusive_extras(*sets)
 
         text = write_lock(
             LockInput(
@@ -6973,7 +6417,7 @@ class TestConflictForkNegatedEmission:
                 conflicts=conflicts,
             )
         )
-        pylock = Pylock.from_dict(tomllib.loads(text))
+        pylock = Pylock.from_dict(toml_io.loads(text))
 
         torch_markers = {
             str(p.version): str(p.marker)
@@ -6993,7 +6437,7 @@ class TestConflictForkNegatedEmission:
             actual = {
                 str(package.version)
                 for package, _ in pylock.select(
-                    environment=self._ENV,  # type: ignore[arg-type]
+                    environment=self._ENV,
                     extras=selected,
                     dependency_groups=(),
                 )
@@ -7004,14 +6448,13 @@ class TestConflictForkNegatedEmission:
 def _projection_work(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     """Count actual peer products and shared-condition computations."""
     counts = {"products": 0, "conditions": 0, "empty": 0, "refused": 0}
-    original_product = projection_engine.product
     original_condition = projection_engine._merged_fork_gate
 
     def products(
         *values: Iterable[tuple[str, str]],
     ) -> Iterator[tuple[tuple[str, str], ...]]:
         counts["products"] += 1
-        return original_product(*values)
+        return itertools.product(*values)
 
     def condition(
         axes: projection_engine.ForkAxes,
@@ -7036,7 +6479,7 @@ def _projection_memos(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[projection_engine._ProjectionMemo]:
     """Observe the real projection stores a lock operation constructs."""
-    stores = []
+    stores: list[projection_engine._ProjectionMemo] = []
     original = projection_engine._ProjectionMemo
 
     def create(
@@ -7066,12 +6509,13 @@ def _projection_references(memo: projection_engine._ProjectionMemo) -> int:
 
 def _synchronous_fork_projections(
     axes: projection_engine.ForkAxes,
-    pin_groups: Mapping[str, Sequence[tuple[list[PinShape], list[str]]]],
+    pin_groups: Mapping[str, Sequence[projection_engine.PinGroup]],
     env_fork_counts: Mapping[projection_engine.EnvSignature, int],
     env_base_names: Mapping[projection_engine.EnvSignature, frozenset[str]],
 ) -> dict[tuple[str, str], projection_engine._Projection]:
     """Reference propagation that intersects every dependency after each full round."""
-    same_pin, edges = {}, {}
+    same_pin: dict[tuple[str, str], frozenset[str]] = {}
+    edges: dict[tuple[str, str], frozenset[str]] = {}
     for name, groups in pin_groups.items():
         for _, labels in groups:
             peers = frozenset(labels)
@@ -7083,8 +6527,9 @@ def _synchronous_fork_projections(
             for label in labels:
                 same_pin[name, label] = peers
                 edges[name, label] = declared
+
     limits = {key: frozenset(axes.targets[key[1]].target.selection) for key in same_pin}
-    projections = {}
+    projections: dict[tuple[str, str], projection_engine._Projection] = {}
     memo = projection_engine._ProjectionMemo(axes, 0)
     stale = set(same_pin)
     while stale:
@@ -7100,6 +6545,7 @@ def _synchronous_fork_projections(
                     name, axes.env_signatures[label], env_fork_counts, env_base_names
                 ),
             )
+
         narrowed = {}
         for (name, label), limit in limits.items():
             shared = frozenset(axes.targets[label].target.selection)
@@ -7107,24 +6553,28 @@ def _synchronous_fork_projections(
                 child = projections.get((dependency, label))
                 shared &= child.dropped if child is not None else frozenset()
             narrowed[name, label] = limit & shared
+
         stale = {key for key in limits if narrowed[key] != limits[key]}
         limits = narrowed
+
     return projections
 
 
 def _check_projection_rounds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Compare complete projections with the all-edge reference on real lock inputs."""
-    checked = []
-    original = projection.fork_projections
+    checked: list[int] = []
 
     def compare(
         axes: projection_engine.ForkAxes,
-        pin_groups: Mapping[str, Sequence[tuple[list[PinShape], list[str]]]],
+        pin_groups: Mapping[str, Sequence[projection_engine.PinGroup]],
         counts: Mapping[projection_engine.EnvSignature, int],
         base_names: Mapping[projection_engine.EnvSignature, frozenset[str]],
     ) -> dict[tuple[str, str], projection_engine._Projection]:
         expected = _synchronous_fork_projections(axes, pin_groups, counts, base_names)
-        result = original(axes, pin_groups, counts, base_names)
+        result = projection_engine.fork_projections(
+            axes, pin_groups, counts, base_names
+        )
+
         assert result == expected
         checked.append(len(result))
         return result
@@ -7150,7 +6600,7 @@ class TestConflictSetCrossGating:
     """
 
     _BASE: ClassVar[ResolveTarget] = _target(python_version="3.12")
-    _ENV: ClassVar[dict[str, str]] = dict(_target(python_version="3.12").marker_env)
+    _ENV: ClassVar[Environment] = marker_environment(_BASE.marker_env)
     _A: ClassVar[dict[str, str]] = {"a1": "1.16.0", "a2": "1.15.0"}
     _B: ClassVar[dict[str, str]] = {"b1": "3.7", "b2": "3.6", "b3": "3.4"}
 
@@ -7171,7 +6621,7 @@ class TestConflictSetCrossGating:
             tuple[dict[str, PinShape], dict[str, tuple[tuple[str, str], ...]]],
         ],
         base_names: frozenset[str] = frozenset(),
-        edges: Callable[[str, str], dict[str, tuple[str, ...]]] | None = None,
+        edges: Callable[[str, str], Mapping[str, tuple[str, ...]]] | None = None,
         *,
         additional_groups: Sequence[str] = (),
     ) -> Pylock:
@@ -7194,7 +6644,7 @@ class TestConflictSetCrossGating:
                 conflicts=self._conflicts,
             )
         )
-        return Pylock.from_dict(tomllib.loads(text))
+        return Pylock.from_dict(toml_io.loads(text))
 
     def _lock(self) -> Pylock:
         def contribution(
@@ -7406,7 +6856,7 @@ class TestConflictSetCrossGating:
         return {
             f"{pkg.name} {pkg.version}"
             for pkg, _ in pylock.select(
-                environment=self._ENV,  # type: ignore[arg-type]
+                environment=self._ENV,
                 extras=(),
                 dependency_groups=groups,
             )
@@ -7420,7 +6870,7 @@ class TestConflictSetCrossGating:
             chosen = [
                 pkg
                 for pkg, _ in pylock.select(
-                    environment=self._ENV,  # type: ignore[arg-type]
+                    environment=self._ENV,
                     extras=(),
                     dependency_groups=groups,
                 )
@@ -7485,7 +6935,7 @@ class TestConflictSetCrossGating:
     def test_disjointness_gate_accepts_the_projected_markers(self) -> None:
         validate_marker_disjointness(
             self._lock().packages,
-            environments={"env": self._ENV},
+            environments={"env": self._BASE.marker_env},
             extras=(),
             groups=(*self._A, *self._B),
             exclusive_groups=conflict_exclusion_groups(self._conflicts),
@@ -7764,14 +7214,13 @@ class TestConflictSetCrossGating:
             }
 
     def test_an_edge_only_one_fork_carries_holds_the_whole_entry(self) -> None:
-        # The entry's edges are the union over its forks, so the idna
-        # only the b1 forks require rides on attrs everywhere; a fork
-        # that does not carry idna at all projects nothing.
+        # Combining the forks gives attrs an idna dependency. Forks without
+        # idna cannot select that attrs entry.
         def contribution(
             a: str, b: str
         ) -> tuple[dict[str, PinShape], dict[str, tuple[tuple[str, str], ...]]]:
             pins: dict[str, PinShape] = {"attrs": _selection_pin("attrs", "24.0")}
-            gates = {"attrs": (("group", a),)}
+            gates: dict[str, tuple[tuple[str, str], ...]] = {"attrs": (("group", a),)}
             if b == "b1":
                 pins["idna"] = _selection_pin("idna", "3.7")
                 gates["idna"] = (("group", a),)
@@ -7781,6 +7230,7 @@ class TestConflictSetCrossGating:
             contribution,
             edges=lambda _a, b: {"attrs": ("idna",)} if b == "b1" else {},
         )
+
         assert self._select(pylock, ["a1", "b1"]) == {"attrs 24.0", "idna 3.7"}
         assert self._select(pylock, ["a1"]) == set()
 
@@ -7826,7 +7276,7 @@ class TestConflictSetDeclaredMemberWithNoFork:
     """
 
     _BASE: ClassVar[ResolveTarget] = _target(python_version="3.12")
-    _ENV: ClassVar[dict[str, str]] = dict(_target(python_version="3.12").marker_env)
+    _ENV: ClassVar[Environment] = marker_environment(_BASE.marker_env)
     _A: ClassVar[dict[str, str]] = {"a1": "1.16.0", "a2": "1.15.0"}
     _B: ClassVar[dict[str, str]] = {"b1": "3.7", "b2": "3.6"}
     _UNSELECTED: ClassVar[str] = "b3"
@@ -7860,13 +7310,13 @@ class TestConflictSetDeclaredMemberWithNoFork:
                 conflicts=conflicts,
             )
         )
-        return Pylock.from_dict(tomllib.loads(text))
+        return Pylock.from_dict(toml_io.loads(text))
 
     def _select(self, pylock: Pylock, groups: Sequence[str]) -> set[str]:
         return {
             f"{pkg.name} {pkg.version}"
             for pkg, _ in pylock.select(
-                environment=self._ENV,  # type: ignore[arg-type]
+                environment=self._ENV,
                 extras=(),
                 dependency_groups=groups,
             )

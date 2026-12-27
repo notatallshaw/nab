@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timezone
 import pytest
 
 from nab_project import toml_io
+from nab_project._compat import override
 from nab_project.toml_writer import dumps, dumps_value
 
 
@@ -94,10 +95,12 @@ def test_datetimes_always_use_t() -> None:
 
 def test_numeric_display_overrides_do_not_change_values() -> None:
     class DisplayInt(int):
+        @override
         def __repr__(self) -> str:
             return "integer display"
 
     class DisplayFloat(float):
+        @override
         def __repr__(self) -> str:
             return "float display"
 
@@ -111,14 +114,17 @@ def test_nonfinite_floats() -> None:
     parsed = toml_io.loads(
         dumps({"nan": math.nan, "inf": math.inf, "negative": -math.inf})
     )
-    assert math.isnan(parsed["nan"])
+    nan = parsed["nan"]
+
+    assert isinstance(nan, float)
+    assert math.isnan(nan)
     assert parsed["inf"] == math.inf
     assert parsed["negative"] == -math.inf
 
 
 def test_invalid_key() -> None:
     with pytest.raises(TypeError, match="keys must be strings"):
-        dumps({1: "value"})  # type: ignore[dict-item]  # Deliberately invalid input.
+        dumps({1: "value"})  # type: ignore[dict-item]  # ty: ignore[invalid-argument-type]
 
 
 def test_unsupported_value() -> None:
