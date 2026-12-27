@@ -39,3 +39,12 @@ Changelog = "https://github.com/notatallshaw/nab/releases"
 [build-system]
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
+
+# Unpacked tests cannot import fixtures from the rest of the workspace.
+[tool.hatch.build.targets.sdist.force-include]
+"../tasks/sdist-hatch.toml" = "hatch.toml"
+"../nab-project/test-support/nab_test_support/__init__.py" = "nab_test_support/__init__.py"
+"../nab-project/test-support/nab_test_support/archives.py" = "nab_test_support/archives.py"
+"../nab-project/test-support/nab_test_support/git.py" = "nab_test_support/git.py"
+"../nab-project/test-support/nab_test_support/http.py" = "nab_test_support/http.py"
+"../nab-project/test-support/nab_test_support/property_budgets.py" = "nab_test_support/property_budgets.py"

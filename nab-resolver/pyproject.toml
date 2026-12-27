@@ -41,3 +41,9 @@ exclude = ["/tests/test_range_benchmark.py"]
 
 [tool.hatch.build.targets.sdist.sources]
 "test-support" = ""
+
+# Unpacked tests cannot import fixtures from the rest of the workspace.
+[tool.hatch.build.targets.sdist.force-include]
+"../tasks/sdist-hatch.toml" = "hatch.toml"
+"../nab-project/test-support/nab_test_support/__init__.py" = "nab_test_support/__init__.py"
+"../nab-project/test-support/nab_test_support/property_budgets.py" = "nab_test_support/property_budgets.py"
