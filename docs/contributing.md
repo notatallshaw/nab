@@ -234,6 +234,12 @@ One lock serves all workspace packages while they declare the same `[build-syste
 script checks that before writing, then checks the build and development locks agree on shared
 packages.
 
+When a test in `nab-index`, `nab-provider` or `nab-resolver` imports a new module from
+`nab_test_support`, add that file to the package's `[tool.hatch.build.targets.sdist.force-include]`
+table. Keep the helpers out of wheels. Each of these archives includes `tasks/sdist-hatch.toml` as
+`hatch.toml`. Its `[build]` table replaces the workspace rules so a rebuild uses the extracted
+files. Check both build paths if you add package-specific wheel settings.
+
 ## Building the docs
 
 ```bash

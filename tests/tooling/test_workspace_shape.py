@@ -14,15 +14,19 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterable
+import tarfile
+from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 import noxfile
 import pytest
+from hatchling.builders.sdist import SdistBuilder
 from nox.command import CommandFailed
 from packaging.pylock import Pylock
 from packaging.requirements import Requirement
 from tasks import build_dists, release
 from tasks.ci.workspaces import WORKSPACES
+from tasks.source import parse_module
 
 from nab import output
 from nab_project.toml_io import load_path
@@ -78,19 +82,14 @@ def _dependencies(name: str) -> list[str]:
     return strings(project, "dependencies") if "dependencies" in project else []
 
 
-def _imports_packaging(name: str) -> bool:
-    """Whether a distribution's shipped modules import ``packaging``."""
-    for path in (RELEASED_DIRS[name] / "src").rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.ImportFrom) and node.level == 0:
-                roots = [(node.module or "").split(".")[0]]
+def _imports(directory: Path) -> Iterator[str]:
+    """Yield absolute module names referenced by Python files under a directory."""
+    for path in directory.rglob("*.py"):
+        for node in ast.walk(parse_module(path)):
+            if isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                yield node.module
             elif isinstance(node, ast.Import):
-                roots = [alias.name.split(".")[0] for alias in node.names]
-            else:
-                continue
-            if "packaging" in roots:
-                return True
-    return False
+                yield from (alias.name for alias in node.names)
 
 
 def _packaging_requirement(name: str) -> str | None:
@@ -246,6 +245,47 @@ def test_packages_holds_every_distribution_in_the_tree() -> None:
     }
 
     assert in_tree == set(RELEASED_DIRS.values())
+
+
+def _read_member(archive: tarfile.TarFile, name: str) -> bytes:
+    stream = archive.extractfile(name)
+    assert stream is not None
+
+    with stream:
+        return stream.read()
+
+
+@pytest.mark.parametrize("package", ["nab-index", "nab-provider", "nab-resolver"])
+def test_source_rebuild_keeps_imported_test_helpers(
+    tmp_path: Path, package: str
+) -> None:
+    root = RELEASED_DIRS[package]
+    helpers = {
+        module.replace(".", "/") + ".py"
+        for module in _imports(root / "tests")
+        if module.startswith("nab_test_support.")
+    }
+    helpers.add("nab_test_support/__init__.py")
+
+    source = SdistBuilder(str(root))
+    (original,) = source.build(directory=str(tmp_path))
+
+    # Rebuild outside the workspace with only the project metadata and fixtures.
+    unpacked = tmp_path / "unpacked"
+    (unpacked / "nab_test_support").mkdir(parents=True)
+    with tarfile.open(original) as archive:
+        for path in ("pyproject.toml", "hatch.toml", "README.md", "LICENSE", *helpers):
+            data = _read_member(archive, f"{source.artifact_project_id}/{path}")
+            (unpacked / path).write_bytes(data)
+
+    local = SdistBuilder(str(unpacked))
+    (rebuilt,) = local.build(directory=str(tmp_path / "rebuilt"))
+
+    support = RELEASED_DIRS["nab-project"] / "test-support"
+    with tarfile.open(rebuilt) as archive:
+        for path in helpers:
+            data = _read_member(archive, f"{local.artifact_project_id}/{path}")
+            assert data == (support / path).read_bytes()
 
 
 def test_hatch_envs_install_every_released_package() -> None:
@@ -463,7 +503,13 @@ def test_lock_config_covers_every_released_package() -> None:
 
 def test_packaging_is_declared_wherever_it_is_imported() -> None:
     """Every distribution that imports ``packaging`` declares it."""
-    importing = {name for name in PACKAGES if _imports_packaging(name)}
+    importing = {
+        name
+        for name, root in RELEASED_DIRS.items()
+        if any(
+            module.partition(".")[0] == "packaging" for module in _imports(root / "src")
+        )
+    }
 
     assert importing == set(PACKAGING_REQUIREMENTS)
 

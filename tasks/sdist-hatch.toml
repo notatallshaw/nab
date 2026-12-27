@@ -1,0 +1,3 @@
+# The unpacked source already contains its test helpers. Use Hatch's default
+# build rules here so rebuilding it never reads a sibling checkout.
+[build]
