@@ -281,7 +281,7 @@ def test_refuse_unrecognized_input_fields(
     tmp_path: Path, source: dict[str, object], selection: dict[str, object]
 ) -> None:
     reader = DependencySourceReader(tmp_path, None, lambda url: b"")
-    with pytest.raises(ValueError, match="unknown.*keys"):
+    with pytest.raises(ValueError, match=r"unknown.*keys"):
         reader.requirements(source, selection)
 
 

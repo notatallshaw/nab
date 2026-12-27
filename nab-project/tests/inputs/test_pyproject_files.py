@@ -305,7 +305,7 @@ class TestReadPyprojectOptionalDependencies:
         )
         assert [req.name for req in project_dependencies(load_path(path))] == ["base"]
         with pytest.raises(
-            InvalidProjectRequirementError, match="optional-dependencies.*dynamic"
+            InvalidProjectRequirementError, match=r"optional-dependencies.*dynamic"
         ):
             project_optional_dependencies(load_path(path))
 

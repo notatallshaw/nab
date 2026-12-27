@@ -917,7 +917,7 @@ def test_unpinned_wheel_choices_must_agree(
 
     # A failed speculative read must not leave a successful dependency cache entry.
     for _ in range(2):
-        with pytest.raises(SiblingMetadataDivergenceError, match="alpha.*beta"):
+        with pytest.raises(SiblingMetadataDivergenceError, match=r"alpha.*beta"):
             provider.get_dependencies("pkg", V("1.0"))
 
     assert len(coordinator.calls_to("request_metadata")) == 2

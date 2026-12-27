@@ -3162,7 +3162,7 @@ class TestGetMetadataText:
             finally:
                 await client.aclose()
 
-        with pytest.raises(OfflineError, match="pkg==1.0"):
+        with pytest.raises(OfflineError, match=r"pkg==1\.0"):
             asyncio.run(go())
 
     def test_matching_hash_returns_and_caches(self, tmp_path: Path) -> None:
@@ -3612,7 +3612,7 @@ class TestGetSdistFiles:
             finally:
                 await client.aclose()
 
-        with pytest.raises(OfflineError, match="pkg==1.0"):
+        with pytest.raises(OfflineError, match=r"pkg==1\.0"):
             asyncio.run(go())
 
     def test_partial_write_does_not_poison_cache(
@@ -4204,7 +4204,7 @@ class TestGetRangeMetadata:
             finally:
                 await client.aclose()
 
-        with pytest.raises(OfflineError, match="pkg==1.0"):
+        with pytest.raises(OfflineError, match=r"pkg==1\.0"):
             asyncio.run(go())
 
     def test_recovery_writes_metadata_v1_store(self, tmp_path: Path) -> None:

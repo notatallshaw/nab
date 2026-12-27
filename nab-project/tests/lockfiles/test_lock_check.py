@@ -410,7 +410,7 @@ def test_local_topology_changes_need_update(
         encoding="utf-8",
     )
 
-    with pytest.raises(LockConsistencyError, match="changed|dynamic"):
+    with pytest.raises(LockConsistencyError, match=r"changed|dynamic"):
         _check(case)
 
 

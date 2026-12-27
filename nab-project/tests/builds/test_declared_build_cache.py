@@ -187,7 +187,7 @@ def test_local_directory_removed_before_the_backend_runs(
     monkeypatch.setattr("nab_project._sources.materialize.realpath", remove_checkout)
     inputs = ResolveInputs(local_sources=(LocalSource("pkg", str(source)),))
 
-    with pytest.raises(UnsupportedSdistError, match="no pyproject.toml or setup.py"):
+    with pytest.raises(UnsupportedSdistError, match=r"no pyproject\.toml or setup\.py"):
         _version(tmp_path, inputs, None)
 
 

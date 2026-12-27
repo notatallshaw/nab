@@ -2902,7 +2902,7 @@ class TestLocalSourcePythonOverride:
     def test_narrow_rejects(self, tmp_path: Path) -> None:
         provider = self._local_provider(tmp_path, ">=3.0", ">=3.11")
         with pytest.raises(
-            IncompatiblePythonError, match="foo 1.0 requires Python >=3.11"
+            IncompatiblePythonError, match=r"foo 1\.0 requires Python >=3\.11"
         ):
             provider.get_dependencies("foo", V("1.0"))
         assert ("foo", V("1.0")) not in provider.deps_cache
@@ -4042,7 +4042,7 @@ class TestBuildRemoteFailureModes:
         """A fetch that produced no bytes raises ``UnsupportedSdistError``."""
         coordinator = make_coordinator()
 
-        with pytest.raises(UnsupportedSdistError, match="archive.*fetch.*failed"):
+        with pytest.raises(UnsupportedSdistError, match=r"archive.*fetch.*failed"):
             self._build(coordinator)
 
     @respx.mock

@@ -14,6 +14,8 @@ and adds property tests for the invariant.
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -56,8 +58,7 @@ def extras_metadata(draw: st.DrawFn) -> str:
         "Name: testpkg",
         "Version: 1.0",
     ]
-    for extra in extras:
-        lines.append(f"Provides-Extra: {extra}")
+    lines.extend(f"Provides-Extra: {extra}" for extra in extras)
     for dep in base_dep_names:
         has_dep_extra = draw(st.booleans())
         if has_dep_extra:
@@ -172,10 +173,8 @@ class TestExtrasNeverCrashOnArbitrary:
         """``get_dependencies(name[extra], v)`` never crashes."""
         provider = _make_extras_provider(metadata)
         for extra in EXTRA_NAMES:
-            try:
+            with suppress(MissingExtraError):
                 provider.get_dependencies(f"testpkg[{extra}]", Version("1.0"))
-            except MissingExtraError:
-                pass
 
 
 class TestExtrasIncludeBase:

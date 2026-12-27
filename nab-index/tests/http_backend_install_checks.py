@@ -23,19 +23,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def _check_h2_availability(*, available: bool) -> None:
-    assert (find_spec("h2") is not None) is available
-    if available:
-        return
-
-    for factory in (Httpx2AsyncTransport, HttpxAsyncTransport):
-        try:
-            factory()
-        except ModuleNotFoundError as exc:
-            assert exc.name == "h2"
-        else:
-            msg = "The transport accepted HTTP/2 without its dependency"
-            raise AssertionError(msg)
+def _check_missing_h2(
+    factory: type[Httpx2AsyncTransport | HttpxAsyncTransport],
+) -> None:
+    """The installed wheel must report the missing optional dependency."""
+    try:
+        factory()
+    except ModuleNotFoundError as exc:
+        if exc.name != "h2":
+            raise
+    else:
+        msg = "The transport accepted HTTP/2 without its dependency"
+        raise AssertionError(msg)
 
 
 async def _check_requests(url: str, *, http2: bool) -> None:
@@ -58,7 +57,10 @@ def check_installed_backends(*, http2: bool) -> None:
     assert "httpx2" not in sys.modules
     assert "h2" not in sys.modules
 
-    _check_h2_availability(available=http2)
+    assert (find_spec("h2") is not None) is http2
+    if not http2:
+        _check_missing_h2(Httpx2AsyncTransport)
+        _check_missing_h2(HttpxAsyncTransport)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), _Handler) as server:
         thread = Thread(target=server.serve_forever)

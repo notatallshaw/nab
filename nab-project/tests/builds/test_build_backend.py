@@ -97,7 +97,9 @@ class TestExtractStaticMetadata:
         _write_pyproject(tmp_path, '[project]\nname = "foo"\nversion = "1.0"\n')
         with (
             deny_access(tmp_path / "pyproject.toml"),
-            pytest.raises(BuildBackendError, match="could not read.*Permission denied"),
+            pytest.raises(
+                BuildBackendError, match=r"could not read.*Permission denied"
+            ),
         ):
             extract_static_metadata(tmp_path)
 
@@ -105,7 +107,7 @@ class TestExtractStaticMetadata:
         """Text that does not parse leaves the contents unknown."""
         _write_pyproject(tmp_path, "this is not toml [")
         with pytest.raises(
-            BuildBackendError, match="could not read pyproject.toml"
+            BuildBackendError, match=r"could not read pyproject\.toml"
         ) as caught:
             extract_static_metadata(tmp_path)
         assert isinstance(caught.value.__cause__, tomli.TOMLDecodeError)
@@ -116,7 +118,7 @@ class TestExtractStaticMetadata:
             b'[project]\nname = "foo"\nversion = "1.0"\ndescription = "\xe9"\n'
         )
         with pytest.raises(
-            BuildBackendError, match="could not read pyproject.toml"
+            BuildBackendError, match=r"could not read pyproject\.toml"
         ) as caught:
             extract_static_metadata(tmp_path)
         assert isinstance(caught.value.__cause__, UnicodeDecodeError)
@@ -131,7 +133,7 @@ class TestExtractStaticMetadata:
             f"[tool.other]\ncount = {oversized_integer}\n",
         )
         with pytest.raises(
-            BuildBackendError, match="could not read pyproject.toml"
+            BuildBackendError, match=r"could not read pyproject\.toml"
         ) as caught:
             extract_static_metadata(tmp_path)
         assert isinstance(caught.value.__cause__, tomli.TOMLDecodeError)
@@ -438,7 +440,7 @@ class TestExtractStaticMetadata:
         broken = OSError(errno.EIO, "Input/output error")
         with (
             patch.object(Path, "open", side_effect=broken),
-            pytest.raises(BuildBackendError, match="could not read.*Input/output"),
+            pytest.raises(BuildBackendError, match=r"could not read.*Input/output"),
         ):
             extract_static_metadata(tmp_path)
 

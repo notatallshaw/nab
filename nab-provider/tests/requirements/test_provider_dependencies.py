@@ -99,7 +99,7 @@ class TestTransitiveDirectUrlDep:
     def test_vcs_url_dep_refused_by_declared_policy(self) -> None:
         """Dependency metadata cannot select its own VCS source."""
         provider = self._provider_for("git+https://example.com/bar.git@" + "a" * 40)
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_admitted_vcs_url_dep_raises_not_implemented(self) -> None:
@@ -189,7 +189,7 @@ class TestTransitiveDirectUrlDep:
             "git+https://example.com/bar.git@" + "a" * 40
         )
         provider.get_dependencies("foo", V("1.0"))
-        with pytest.raises(UnsupportedVcsError, match='vcs.policy is "declared"'):
+        with pytest.raises(UnsupportedVcsError, match=r'vcs\.policy is "declared"'):
             provider.get_dependencies("foo[uvloop]", V("1.0"))
 
     def test_selected_extra_admitted_vcs_url_raises_not_implemented(self) -> None:

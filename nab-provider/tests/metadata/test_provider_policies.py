@@ -584,7 +584,7 @@ class TestRequiresPythonMetadataGate:
             self._coordinator(">=3.12"),
             target=ResolveTarget.for_host_python("3.8.0"),
         )
-        with pytest.raises(IncompatiblePythonError, match="requires Python >=3.12"):
+        with pytest.raises(IncompatiblePythonError, match=r"requires Python >=3\.12"):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_admits_when_metadata_python_is_compatible(self) -> None:
@@ -622,7 +622,7 @@ class TestRequiresPythonMetadataGate:
             provider.get_dependencies("foo", V("1.0"))
         assert ("foo", V("1.0")) not in provider.deps_cache
         assert provider.has_invalid_metadata("foo", V("1.0"))
-        with pytest.raises(MetadataError, match="requires Python >=3.12"):
+        with pytest.raises(MetadataError, match=r"requires Python >=3\.12"):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_prefetch_batch_skips_incompatible_non_first_version(self) -> None:
@@ -675,12 +675,12 @@ class TestForeignMetadataGate:
 
     def test_rejects_foreign_name(self) -> None:
         provider = Provider(self._coordinator("bar"), target=_PY312)
-        with pytest.raises(ForeignMetadataError, match="declares bar==1.0"):
+        with pytest.raises(ForeignMetadataError, match=r"declares bar==1\.0"):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_rejects_foreign_version(self) -> None:
         provider = Provider(self._coordinator("foo", "99.0"), target=_PY312)
-        with pytest.raises(ForeignMetadataError, match="declares foo==99.0"):
+        with pytest.raises(ForeignMetadataError, match=r"declares foo==99\.0"):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_foreign_name_deps_never_cached(self) -> None:
@@ -690,7 +690,7 @@ class TestForeignMetadataGate:
         assert ("foo", V("1.0")) not in provider.deps_cache
         assert ("foo", V("1.0")) not in provider.metadata_cache
         assert provider.has_invalid_metadata("foo", V("1.0"))
-        with pytest.raises(MetadataError, match="declares bar==1.0"):
+        with pytest.raises(MetadataError, match=r"declares bar==1\.0"):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_admits_normalized_name_and_version(self) -> None:
@@ -716,7 +716,7 @@ class TestForeignMetadataGate:
             ),
         )
         provider = Provider(coordinator, target=_PY312, build_policy=BuildPolicy.NEVER)
-        with pytest.raises(ForeignMetadataError, match="declares bar==1.0"):
+        with pytest.raises(ForeignMetadataError, match=r"declares bar==1\.0"):
             provider.get_dependencies("foo", V("1.0"))
 
     def test_prefetch_batch_continues_past_foreign_metadata(self) -> None:

@@ -1231,7 +1231,7 @@ def test_missing_offline_metadata_cannot_certify_live_failure() -> None:
     url = "https://example.test/dep-2+live-False.whl.metadata"
     index.record_offline_metadata_miss("dep", "2+live", url)
     index.store_metadata("dep", "2+live", None, metadata_url=url)
-    with pytest.raises(ResolutionError, match="metadata.*missing offline"):
+    with pytest.raises(ResolutionError, match=r"metadata.*missing offline"):
         search.resolve()
     assert not any(candidate.yanked for candidate in search.catalogue.facts)
 

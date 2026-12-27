@@ -978,7 +978,7 @@ def test_invalid_dependency_metadata_fails_preflight(
     value: object, error: type[Exception]
 ) -> None:
     scenario = {**_universal_scenario("linux_x86_64"), "dependency_metadata": value}
-    with pytest.raises(error, match="example: .*dependency_metadata"):
+    with pytest.raises(error, match=r"example: .*dependency_metadata"):
         universal_scenarios.validate_scenario("example", scenario)
 
 
@@ -996,7 +996,7 @@ def test_invalid_wheel_metadata_override_fails_preflight(
     value: object, error: type[Exception]
 ) -> None:
     scenario = {**_universal_scenario("linux_x86_64"), "assume_universal_deps": value}
-    with pytest.raises(error, match="example: .*assume_universal_deps"):
+    with pytest.raises(error, match=r"example: .*assume_universal_deps"):
         universal_scenarios.validate_scenario("example", scenario)
 
 

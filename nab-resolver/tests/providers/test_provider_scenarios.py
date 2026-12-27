@@ -157,7 +157,7 @@ def test_mutating_input_ranges_cannot_rewrite_the_oracle(target: str) -> None:
             changed._hash = 0
             return super().get_dependencies(package, version)
 
-    with pytest.raises(ProviderConformanceError, match="fixture.*changed"):
+    with pytest.raises(ProviderConformanceError, match=r"fixture.*changed"):
         check_provider(
             MutatingProvider,
             fixture,

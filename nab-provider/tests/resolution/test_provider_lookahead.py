@@ -231,7 +231,7 @@ class TestLookAhead:
             items: list[tuple[str, str, str, tuple[str, str] | None]],
         ) -> list[tuple[str, str, threading.Event]]:
             results: list[tuple[str, str, threading.Event]] = []
-            for pkg, ver, url, _hash in items:
+            for pkg, ver, _url, _hash in items:
                 call_count[0] += 1
                 # On second batch call, inject cache for v1.0
                 if call_count[0] == 2:

@@ -59,7 +59,7 @@ def test_sub_microsecond_digits_truncated() -> None:
 
 def test_fraction_with_no_digits_raises_value_error() -> None:
     """A trailing dot is not a fraction, so it must not be padded into one."""
-    with pytest.raises(ValueError, match="2024-01-15T12:30:45."):
+    with pytest.raises(ValueError, match=r"2024-01-15T12:30:45\."):
         parse_iso_datetime("2024-01-15T12:30:45.")
 
 

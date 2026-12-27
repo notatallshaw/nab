@@ -181,7 +181,7 @@ class TestCliOverridesFold:
         path = write_pyproject(tmp_path, '[project]\nname = "x"\nversion = "0"\n')
 
         with pytest.raises(
-            ConfigError, match="environment.python must be a version like"
+            ConfigError, match=r"environment\.python must be a version like"
         ):
             read_pyproject_config(
                 path,

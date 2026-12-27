@@ -237,7 +237,7 @@ class TestVcs:
 
     def test_require_pin_must_be_bool(self, tmp_path: Path) -> None:
         path = write_pyproject(tmp_path, '[tool.nab.vcs]\nrequire-pin = "yes"\n')
-        with pytest.raises(ConfigError, match="vcs.require-pin must be a boolean"):
+        with pytest.raises(ConfigError, match=r"vcs\.require-pin must be a boolean"):
             read_pyproject_config(path)
 
     def test_unknown_scheme_rejected(self, tmp_path: Path) -> None:
@@ -742,7 +742,7 @@ class TestArchiveSources:
             '[[tool.nab.archive-sources]]\nname = "x"\n'
             'url = "https://ex.com/foo-1.0.whl#sha256=' + "e" * 64 + '"\n',
         )
-        with pytest.raises(ConfigError, match="not a .tar.gz archive"):
+        with pytest.raises(ConfigError, match=r"not a \.tar\.gz archive"):
             read_pyproject_config(path)
 
     def test_malformed_fragment_rejected(self, tmp_path: Path) -> None:

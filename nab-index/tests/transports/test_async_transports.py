@@ -776,7 +776,7 @@ class TestHttpxAsyncTransport:
             finally:
                 await transport.aclose()
 
-        with pytest.raises(HttpError, match="GET https://example.com/ failed"):
+        with pytest.raises(HttpError, match=r"GET https://example\.com/ failed"):
             asyncio.run(go())
 
     @pytest.mark.parametrize(
@@ -811,7 +811,7 @@ class TestHttpxAsyncTransport:
                 await transport.aclose()
 
         with pytest.raises(
-            HttpError, match="GET https://bad.example/simple/pkg/ failed"
+            HttpError, match=r"GET https://bad\.example/simple/pkg/ failed"
         ):
             asyncio.run(go())
 
@@ -990,7 +990,7 @@ class TestHttpxAsyncTransport:
             finally:
                 await transport.aclose()
 
-        with pytest.raises(HttpError, match="GET https://example.com/pkg failed"):
+        with pytest.raises(HttpError, match=r"GET https://example\.com/pkg failed"):
             asyncio.run(go())
         assert route.call_count == MAX_RETRIES + 1
         _assert_jittered_backoff_schedule(slept)
@@ -1137,7 +1137,7 @@ class TestHttpxAsyncTransport:
             finally:
                 await transport.aclose()
 
-        with pytest.raises(HttpError, match="GET https://example.com/pkg failed"):
+        with pytest.raises(HttpError, match=r"GET https://example\.com/pkg failed"):
             asyncio.run(go())
         assert route.call_count == MAX_RETRIES + 1
         _assert_jittered_backoff_schedule(slept)
@@ -1278,7 +1278,7 @@ class TestUrllib3AsyncTransport:
                 await transport.aclose()
 
         with pytest.raises(
-            HttpError, match="GET https://example.com/simple/pkg/ failed"
+            HttpError, match=r"GET https://example\.com/simple/pkg/ failed"
         ) as excinfo:
             asyncio.run(go())
         assert isinstance(excinfo.value.__cause__, ValueError)
@@ -1681,7 +1681,7 @@ class TestUrllib3AsyncTransport:
 
     def test_response_raise_for_status_names_the_redirect_target(self) -> None:
         fake = _redirected_response(500, [(_REQUESTED_URL, "/moved/")])
-        with pytest.raises(HttpError, match="500 for https://example.com/moved/"):
+        with pytest.raises(HttpError, match=r"500 for https://example\.com/moved/"):
             _Urllib3Response(fake, b"", _REQUESTED_URL).raise_for_status()
 
     def test_response_raise_for_status_ok(self) -> None:
