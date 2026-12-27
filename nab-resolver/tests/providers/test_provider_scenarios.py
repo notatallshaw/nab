@@ -189,7 +189,7 @@ class IntegerRange:
     def is_empty(self) -> bool:
         return self.values.is_empty
 
-    def __contains__(self, version: object) -> bool:
+    def __contains__(self, version: int) -> bool:
         """Test membership through the wrapped range."""
         return version in self.values
 

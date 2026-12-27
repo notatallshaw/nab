@@ -42,8 +42,8 @@ holds one.  The pool reaches past both ends of the blocks."""
 
 
 @st.composite
-def canonical_ranges(draw: st.DrawFn) -> Range[int]:
-    """Generate a ``Range[int]`` whose interval list satisfies the invariant.
+def canonical_ranges(draw: st.DrawFn) -> Range[float]:
+    """Generate a ``Range[float]`` whose interval list satisfies the invariant.
 
     Each interval is cut from its own block of values, which is what keeps the
     list sorted and leaves a gap between neighbours.  A degenerate ``[v, v]``
@@ -73,7 +73,7 @@ def canonical_ranges(draw: st.DrawFn) -> Range[int]:
     return Range(tuple(intervals))
 
 
-def composed_relation(left: Range[int], right: Range[int]) -> RangeRelation:
+def composed_relation(left: Range[float], right: Range[float]) -> RangeRelation:
     """Return the relation composed from ``is_empty``, ``is_subset`` and ``is_disjoint``."""
     if left.is_empty:
         return RangeRelation.EMPTY
@@ -84,7 +84,7 @@ def composed_relation(left: Range[int], right: Range[int]) -> RangeRelation:
     return RangeRelation.OVERLAPPING
 
 
-def membership_relation(left: Range[int], right: Range[int]) -> RangeRelation:
+def membership_relation(left: Range[float], right: Range[float]) -> RangeRelation:
     """Return the relation from :data:`PROBES` and ``__contains__`` alone.
 
     Sound on generated ranges because every finite bound is an integer inside
@@ -107,21 +107,21 @@ class TestRelationMatchesTheSeparatePredicates:
     @given(left=canonical_ranges(), right=canonical_ranges())
     @PROPERTY_SETTINGS
     def test_relation_matches_the_composition(
-        self, left: Range[int], right: Range[int]
+        self, left: Range[float], right: Range[float]
     ) -> None:
         assert left.relation(right) is composed_relation(left, right)
 
     @given(left=canonical_ranges(), right=canonical_ranges())
     @PROPERTY_SETTINGS
     def test_relation_matches_membership(
-        self, left: Range[int], right: Range[int]
+        self, left: Range[float], right: Range[float]
     ) -> None:
         assert left.relation(right) is membership_relation(left, right)
 
     @given(range_=canonical_ranges())
     @PROPERTY_SETTINGS
     def test_a_generated_range_is_empty_exactly_when_no_probe_lands_in_it(
-        self, range_: Range[int]
+        self, range_: Range[float]
     ) -> None:
         """Pins what the emptiness leg of :func:`membership_relation` leans on."""
         assert range_.is_empty == all(probe not in range_ for probe in PROBES)
