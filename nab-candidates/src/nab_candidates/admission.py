@@ -47,25 +47,21 @@ UNLISTED_FILE_TOKEN: Final = 0
 CandidateType = TypeVar("CandidateType", bound=CandidateIdentity)
 RangeType = TypeVar("RangeType")
 PinnedRequirementType = TypeVar("PinnedRequirementType")
-CovariantRangeType = TypeVar(  # noqa: PLC0105 - spell out covariance.
-    "CovariantRangeType", covariant=True
-)
-CovariantPinnedRequirementType = TypeVar(  # noqa: PLC0105 - spell out covariance.
-    "CovariantPinnedRequirementType", covariant=True
-)
+_DependencyRange_co = TypeVar("_DependencyRange_co", covariant=True)
+_PinnedRequirement_co = TypeVar("_PinnedRequirement_co", covariant=True)
 StatisticsPackageType = TypeVar("StatisticsPackageType", bound=Hashable)
 
 
-class DependencyMetadata(Protocol[CovariantRangeType, CovariantPinnedRequirementType]):
+class DependencyMetadata(Protocol[_DependencyRange_co, _PinnedRequirement_co]):
     """Prepared dependency ranges and original admission declarations."""
 
     @property
-    def dependencies(self) -> Mapping[str, CovariantRangeType]:
+    def dependencies(self) -> Mapping[str, _DependencyRange_co]:
         """Dependency ranges belonging to this exact candidate."""
         ...
 
     @property
-    def pins(self) -> Sequence[CovariantPinnedRequirementType]:
+    def pins(self) -> Sequence[_PinnedRequirement_co]:
         """Original exact-pin declarations from this candidate."""
         ...
 
