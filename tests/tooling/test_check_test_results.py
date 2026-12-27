@@ -4,24 +4,21 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+from tasks.ci import check_test_results
 
-_SCRIPT = Path(__file__).resolve().parents[1] / "tasks/ci/check_test_results.py"
+from .._subprocess import run_python
+
+_SCRIPT = Path(check_test_results.__file__)
 
 
 def _run_check(
     jobs: str, skips: str, *, summary: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    command = [sys.executable, str(_SCRIPT), jobs, skips]
-    if summary is not None:
-        command.extend(("--summary", str(summary)))
-
-    return subprocess.run(  # noqa: S603 - fixed checkout script and serialized test data
-        command, check=False, capture_output=True, text=True, timeout=30
-    )
+    options = () if summary is None else ("--summary", summary)
+    return run_python(_SCRIPT, jobs, skips, *options, timeout=30)
 
 
 @pytest.mark.parametrize(

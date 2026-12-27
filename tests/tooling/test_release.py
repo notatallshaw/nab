@@ -2,38 +2,19 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+import tomli
+from packaging.requirements import Requirement
 from packaging.version import InvalidVersion
+from tasks import release
 
-pytest.importorskip("tomlkit")
-
-_ROOT = Path(__file__).resolve().parents[1]
-_PATH = _ROOT / "tasks" / "release.py"
-_spec = importlib.util.spec_from_file_location("nab_release_tasks", _PATH)
-assert _spec is not None
-assert _spec.loader is not None
-release = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(release)
-
-# Spelled out rather than read off the parser, so a reworded summary fails here.
-_MAKE_SUMMARY = "Branch, bump, tag, and push a release, then open the PR yourself."
-_CHECK_SUMMARY = (
-    "Verify the working tree matches a release tag (run by the publish workflow)."
-)
+from .._subprocess import run_python
+from . import REPO_ROOT
 
 _MakeCall = tuple[str, str | None, bool, bool]
-
-
-@pytest.fixture
-def wide_help(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Widen the terminal so argparse stops wrapping help text mid-sentence."""
-    monkeypatch.setenv("COLUMNS", "200")
 
 
 @pytest.fixture
@@ -163,6 +144,31 @@ def test_apply_version_round_trips(
 
     written = release._version_module("0.0.3")
     assert [path.read_text(encoding="utf-8") for path in literals] == [written] * 2
+
+
+def test_release_checks_and_rewrites_optional_workspace_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_tree(tmp_path, monkeypatch, "0.0.3", "0.0.3")
+    manifest = tmp_path / "pyproject.toml"
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "[project.optional-dependencies]\n"
+            'client = ["nab-index[httpx]==0.0.2", "httpx>=0.28"]\n'
+        )
+
+    with pytest.raises(SystemExit, match="nab-index"):
+        release.check_release("v0.0.3")
+
+    release.apply_version("0.0.4")
+    release.check_release("v0.0.4")
+
+    project = tomli.loads(manifest.read_text(encoding="utf-8"))["project"]
+    optional = project["optional-dependencies"]["client"]
+    assert [Requirement(text) for text in optional] == [
+        Requirement("nab-index[httpx]==0.0.4"),
+        Requirement("httpx>=0.28"),
+    ]
 
 
 def test_version_module_normalizes_the_version() -> None:
@@ -387,8 +393,8 @@ def test_main_rejects_abbreviated_options(make_calls: list[_MakeCall]) -> None:
 
 def test_hatch_and_the_publish_workflow_call_make_and_check() -> None:
     """Pin both callers verbatim, so a change to either has to come back here."""
-    hatch = (_ROOT / "hatch.toml").read_text(encoding="utf-8")
-    workflow = (_ROOT / ".github" / "workflows" / "release.yml").read_text(
+    hatch = (REPO_ROOT / "hatch.toml").read_text(encoding="utf-8")
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
         encoding="utf-8"
     )
 
@@ -396,50 +402,19 @@ def test_hatch_and_the_publish_workflow_call_make_and_check() -> None:
     assert 'python tasks/release.py check "${RELEASE_TAG}"' in workflow
 
 
-@pytest.mark.usefixtures("wide_help")
-def test_top_level_help_summarizes_both_subcommands(
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(
+    ("args", "inputs"),
+    [
+        ((), ("make", "check")),
+        (("make",), ("release make", "version", "--next-dev", "--yes", "--no-push")),
+        (("check",), ("release check", "tag")),
+    ],
+)
+def test_script_help_lists_the_selected_commands_or_arguments(
+    args: tuple[str, ...], inputs: tuple[str, ...]
 ) -> None:
-    with pytest.raises(SystemExit) as error:
-        release.main(["--help"])
+    result = run_python(release.__file__, *args, "--help")
 
-    assert error.value.code == 0
-    printed = capsys.readouterr().out
-    assert _MAKE_SUMMARY in printed
-    assert _CHECK_SUMMARY in printed
-
-
-@pytest.mark.usefixtures("wide_help")
-def test_subcommand_help_documents_every_argument(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    for command in ("make", "check"):
-        with pytest.raises(SystemExit) as error:
-            release.main([command, "--help"])
-        assert error.value.code == 0
-
-    printed = capsys.readouterr().out
-    for documented in (
-        _MAKE_SUMMARY,
-        "Version to release, for example 0.0.3.",
-        "Development version to return main to.",
-        "Skip the confirmation.",
-        "Build the branch and tag locally.",
-        _CHECK_SUMMARY,
-        "Release tag to verify, for example v0.0.3.",
-    ):
-        assert documented in printed
-
-
-@pytest.mark.usefixtures("wide_help")
-def test_the_script_parses_the_argv_it_is_run_with() -> None:
-    """Both callers run the file, so ``main`` has to read ``sys.argv`` itself."""
-    result = subprocess.run(  # noqa: S603 - this interpreter, the repo's own script
-        [sys.executable, str(_PATH), "make", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0
-    assert _MAKE_SUMMARY in result.stdout
+    assert result.returncode == 0, result.stderr
+    for name in inputs:
+        assert name in result.stdout

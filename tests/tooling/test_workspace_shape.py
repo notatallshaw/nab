@@ -4,7 +4,7 @@
 and publishes. The lists these tests read name that same set in TOML, workflow
 YAML and Python. A name missing from one escapes whatever that list controls.
 
-``tests/test_type_check_scope.py`` checks the files each type checker sees.
+``tests/tooling/test_type_check_scope.py`` checks the files each type checker sees.
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ from tasks.ci.workspaces import WORKSPACES
 
 from nab import output
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from . import REPO_ROOT
+
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 HATCH_TOML = REPO_ROOT / "hatch.toml"
 DEPENDABOT = REPO_ROOT / ".github" / "dependabot.yml"
@@ -61,9 +62,6 @@ DISTRIBUTION_AT = {directory: name for name, directory in RELEASED_DIRS.items()}
 MEMBERS = sorted(
     name for name, directory in RELEASED_DIRS.items() if directory != REPO_ROOT
 )
-
-# A dependency specifier down to its bare name.
-_REQUIREMENT_NAME = re.compile(r"^[^\[=<>!~;\s]+")
 
 # `run: pip install --no-deps --no-build-isolation -e a -e b`, the property and
 # crosshair jobs do outside nox.
@@ -100,8 +98,7 @@ def _packaging_requirement(name: str) -> str | None:
     """The mandatory ``packaging`` requirement, if declared."""
     manifest = _toml(RELEASED_DIRS[name] / "pyproject.toml")["project"]
     for text in manifest.get("dependencies", []):
-        found = _REQUIREMENT_NAME.match(text)
-        if found is not None and found.group() == "packaging":
+        if Requirement(text).name == "packaging":
             return text
     return None
 
@@ -202,11 +199,7 @@ def _distributions(editables: Iterable[str]) -> set[str]:
 def _requires(name: str) -> set[str]:
     """The released distributions ``name`` declares a dependency on."""
     manifest = _toml(RELEASED_DIRS[name] / "pyproject.toml")["project"]
-    declared = {
-        found.group()
-        for text in manifest.get("dependencies", [])
-        if (found := _REQUIREMENT_NAME.match(text))
-    }
+    declared = {Requirement(text).name for text in manifest.get("dependencies", [])}
     return declared & set(PACKAGES)
 
 
