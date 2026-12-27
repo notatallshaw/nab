@@ -74,11 +74,11 @@ if TYPE_CHECKING:
     from .forks import PinGroup
     from .markers import MemberSet
 
-    _CovariantLockedPackage = TypeVar(  # noqa: PLC0105 - spell out covariance.
-        "_CovariantLockedPackage", bound=PackageIdentity, covariant=True
+    _LockedPackage_co = TypeVar(
+        "_LockedPackage_co", bound=PackageIdentity, covariant=True
     )
 
-    class _PackageOutput(Protocol[_CovariantLockedPackage]):
+    class _PackageOutput(Protocol[_LockedPackage_co]):
         """Construct a package retaining the builder's owned dependency list."""
 
         def __call__(
@@ -89,7 +89,7 @@ if TYPE_CHECKING:
             lock_dir: Path,
             _labels: Sequence[str] = (),
             dependencies: list[dict[str, str]] | None = None,
-        ) -> _CovariantLockedPackage: ...
+        ) -> _LockedPackage_co: ...
 
 
 class _PendingDependencies(Record):
@@ -112,8 +112,8 @@ def project_rows(
     lock_input: LockInput,
     *,
     lock_dir: Path | None,
-    package_output: _PackageOutput[_CovariantLockedPackage],
-) -> list[_CovariantLockedPackage]:
+    package_output: _PackageOutput[_LockedPackage_co],
+) -> list[_LockedPackage_co]:
     """Validate package selections and project their rows for one lock writer."""
     lock_input = _name_base_group(lock_input)
 
@@ -326,8 +326,8 @@ def _build_packages(
     store: DecisionStore,
     *,
     prepared_sets: PreparedMarkerSets | None = None,
-    package_output: _PackageOutput[_CovariantLockedPackage],
-) -> list[_CovariantLockedPackage]:
+    package_output: _PackageOutput[_LockedPackage_co],
+) -> list[_LockedPackage_co]:
     """Group pins by version and source and attach install conditions.
 
     Share compatible artifacts across the selected targets. A base dependency
@@ -335,7 +335,7 @@ def _build_packages(
     selected. Include transitive base dependencies and reject base pins that
     disagree across forks.
     """
-    out: list[_CovariantLockedPackage] = []
+    out: list[_LockedPackage_co] = []
     package_rows: dict[tuple[str, str], int] = {}
     pending_dependencies: list[_PendingDependencies] = []
     targets = lock_input.targets
