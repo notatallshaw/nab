@@ -804,8 +804,9 @@ def test_a_conflict_member_deduplicates_by_canonical_identity() -> None:
     same = ConflictMember(ConflictKind.EXTRA, "cpu")
     other_kind = ConflictMember(ConflictKind.GROUP, "cpu")
 
-    assert same in {member}
-    assert other_kind not in {member}
+    assert member == same
+    assert member != other_kind
+    assert len({member, same, other_kind}) == 2
 
 
 def test_matrix_accepts_positional_shared_axes() -> None:

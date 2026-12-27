@@ -112,7 +112,7 @@ class TestRequiresPython:
         )
         config = read_pyproject_config(path)
         with pytest.raises(
-            ConfigError, match="excludes the resolve target Python 3.12"
+            ConfigError, match=r"excludes the resolve target Python 3\.12"
         ):
             plan_targets(config)
 
@@ -648,7 +648,7 @@ class TestEnvironment:
             tmp_path, '[tool.nab.environment]\nplatform = { runs-on-macos = "14.0" }\n'
         )
         with pytest.raises(
-            ConfigError, match="environment.platform missing required key 'id'"
+            ConfigError, match=r"environment\.platform missing required key 'id'"
         ):
             read_pyproject_config(path)
 
@@ -657,7 +657,7 @@ class TestEnvironment:
             tmp_path,
             '[tool.nab.environment]\nplatform = { id = "linux_x86_64", libc = 1 }\n',
         )
-        with pytest.raises(ConfigError, match="environment.platform.libc must be a"):
+        with pytest.raises(ConfigError, match=r"environment\.platform\.libc must be a"):
             read_pyproject_config(path)
 
     def test_platform_table_rejects_an_unknown_knob(self, tmp_path: Path) -> None:
@@ -674,7 +674,7 @@ class TestEnvironment:
         path = write_pyproject(tmp_path, "[tool.nab.environment]\nplatform = 3\n")
         with pytest.raises(
             ConfigError,
-            match="environment.platform must be a platform id or a table, got int",
+            match=r"environment\.platform must be a platform id or a table, got int",
         ):
             read_pyproject_config(path)
 
@@ -683,7 +683,7 @@ class TestEnvironment:
             tmp_path, '[tool.nab.environment]\nplatform = { id = "freebsd_amd64" }\n'
         )
         with pytest.raises(
-            ConfigError, match="unknown environment.platform 'freebsd_amd64'"
+            ConfigError, match=r"unknown environment\.platform 'freebsd_amd64'"
         ):
             read_pyproject_config(path)
 
@@ -710,7 +710,7 @@ class TestEnvironment:
             'platform = { id = "linux_x86_64", free-threaded = true }\n'
             '[tool.nab]\nbuild-policy = "never"\n',
         )
-        with pytest.raises(ConfigError, match="needs CPython 3.13 or newer"):
+        with pytest.raises(ConfigError, match=r"needs CPython 3\.13 or newer"):
             read_pyproject_config(path)
 
     def test_free_threaded_rejects_pypy(self, tmp_path: Path) -> None:
@@ -761,7 +761,7 @@ class TestEnvironment:
         _host_python(monkeypatch, "3.12.11")
         path = write_pyproject(tmp_path, _FREE_THREADED_NO_PYTHON)
         config = read_pyproject_config(path)
-        with pytest.raises(ConfigError, match="needs CPython 3.13 or newer"):
+        with pytest.raises(ConfigError, match=r"needs CPython 3\.13 or newer"):
             plan_targets(config)
 
     def test_free_threaded_rejects_an_old_python_override(
@@ -770,7 +770,7 @@ class TestEnvironment:
         """A python set for one run is held to the same floor a declared one is."""
         _host_python(monkeypatch, "3.14.0")
         path = write_pyproject(tmp_path, _FREE_THREADED_NO_PYTHON)
-        with pytest.raises(ConfigError, match="needs CPython 3.13 or newer"):
+        with pytest.raises(ConfigError, match=r"needs CPython 3\.13 or newer"):
             read_pyproject_config(
                 path,
                 cli_overrides={
@@ -810,13 +810,13 @@ class TestEnvironment:
 
     def test_value_must_be_string(self, tmp_path: Path) -> None:
         path = write_pyproject(tmp_path, "[tool.nab.environment]\npython = 3\n")
-        with pytest.raises(ConfigError, match="environment.python must be a string"):
+        with pytest.raises(ConfigError, match=r"environment\.python must be a string"):
             read_pyproject_config(path)
 
     def test_python_must_be_a_version(self, tmp_path: Path) -> None:
         path = write_pyproject(tmp_path, '[tool.nab.environment]\npython = ">=3.12"\n')
         with pytest.raises(
-            ConfigError, match="environment.python must be a version like"
+            ConfigError, match=r"environment\.python must be a version like"
         ):
             read_pyproject_config(path)
 
@@ -825,7 +825,7 @@ class TestEnvironment:
             tmp_path, '[tool.nab.environment]\nplatform = "freebsd_amd64"\n'
         )
         with pytest.raises(
-            ConfigError, match="unknown environment.platform 'freebsd_amd64'"
+            ConfigError, match=r"unknown environment\.platform 'freebsd_amd64'"
         ):
             read_pyproject_config(path)
 
@@ -836,7 +836,7 @@ class TestEnvironment:
             'implementation = "jython"\n',
         )
         with pytest.raises(
-            ConfigError, match="unknown environment.implementation 'jython'"
+            ConfigError, match=r"unknown environment\.implementation 'jython'"
         ):
             read_pyproject_config(path)
 
@@ -1025,7 +1025,7 @@ class TestDigitRunPastIntLimit:
             tmp_path, f'[tool.nab.environment]\npython = "3.{_PAST_INT_LIMIT}"\n'
         )
         with pytest.raises(
-            ConfigError, match="environment.python must be a version like"
+            ConfigError, match=r"environment\.python must be a version like"
         ):
             read_pyproject_config(path)
 
@@ -1036,7 +1036,7 @@ class TestDigitRunPastIntLimit:
             f' {{ id = "macos_arm64", runs-on-macos = "{_PAST_INT_LIMIT}.0" }}\n',
         )
         with pytest.raises(
-            ConfigError, match="runs-on-macos must be a 'major.minor' version"
+            ConfigError, match=r"runs-on-macos must be a 'major\.minor' version"
         ):
             read_pyproject_config(path)
 
@@ -1044,7 +1044,7 @@ class TestDigitRunPastIntLimit:
         """The long form lands in the table, so its refusal names the key."""
         path = write_pyproject(tmp_path, "[tool.nab]\n")
         with pytest.raises(
-            ConfigError, match="environment.python must be a version like"
+            ConfigError, match=r"environment\.python must be a version like"
         ):
             read_pyproject_config(
                 path,
@@ -1092,7 +1092,7 @@ class TestDigitRunPastIntLimit:
             f' [{{ id = "linux_x86_64", runs-on-libc = "2.{_PAST_INT_LIMIT}" }}]\n',
         )
         with pytest.raises(
-            ConfigError, match="runs-on-libc must be a 'major.minor' version"
+            ConfigError, match=r"runs-on-libc must be a 'major\.minor' version"
         ):
             read_pyproject_config(path)
 

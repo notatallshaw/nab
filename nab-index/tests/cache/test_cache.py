@@ -249,7 +249,8 @@ class TestOnDiskCache:
         expected = CachePolicy(
             1000, 600, "abc", body_digest=hashlib.sha256(body).hexdigest()
         )
-        assert got_policy in {expected}
+        assert got_policy == expected
+        assert hash(got_policy) == hash(expected)
         assert got_policy != body
 
     def test_simple_layout_uses_pypi_dirname(self, tmp_path: Path) -> None:

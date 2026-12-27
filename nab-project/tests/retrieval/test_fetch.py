@@ -57,7 +57,7 @@ from nab_provider.errors import (
 from nab_provider.fetch_port import RangeOutcome
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.index.listing import ListingDiagnostics
+from nab_provider.index.listing import ListingDiagnostics, ListingResult
 from nab_provider.index.snapshot import ListingSnapshot
 from nab_provider.index.store import (
     InMemoryIndex,
@@ -568,9 +568,7 @@ class TestFetchCoordinator:
             )
 
         # Oldest-first, with more versions than the prefetch takes.
-        files: list[WheelFile | SdistFile] = []
-        for n in range(1, 16):
-            files.append(_wheel(f"{n}.0"))
+        files: list[WheelFile | SdistFile] = [_wheel(f"{n}.0") for n in range(1, 16)]
 
         # The three the tail must pass over.
         files.append(_wheel("15.0", build="1"))  # second wheel of 15.0
@@ -4062,8 +4060,6 @@ class TestWarmSyncListingPath:
 
         coord = _coord(cache_dir=tmp_path)
         stop = threading.Event()
-        errors: list[BaseException] = []
-        results: list[object] = []
 
         def writer() -> None:
             toggle = False
@@ -4083,26 +4079,23 @@ class TestWarmSyncListingPath:
                 toggle = not toggle
 
         def reader() -> None:
-            try:
-                for _ in range(3000):
-                    results.append(coord._try_listing_sync("pkg"))
-            except BaseException as exc:  # noqa: BLE001
-                errors.append(exc)
+            for _ in range(3000):
+                result = coord._try_listing_sync("pkg")
+                if result is not None:
+                    assert isinstance(result, ListingResult)
+                    assert result.files in (files_a, files_b)
 
         try:
-            w = threading.Thread(target=writer)
-            r = threading.Thread(target=reader)
-            w.start()
-            r.start()
-            r.join(timeout=30)
-            stop.set()
-            w.join(timeout=5)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                writing = pool.submit(writer)
+                try:
+                    pool.submit(reader).result(timeout=30)
+                finally:
+                    stop.set()
 
-            assert not errors
-            for value in results:
-                assert value is None or value.files in (files_a, files_b)
+                # A failed writer would leave the reader testing a static file.
+                writing.result(timeout=5)
         finally:
-            stop.set()
             coord.shutdown()
 
 

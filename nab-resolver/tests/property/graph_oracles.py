@@ -1,53 +1,46 @@
-"""Graph-level oracles shared by the proof and metamorphic property tests.
-
-``solve`` wraps a :class:`FuzzProvider` resolution and normalizes the
-outcome; ``proof_leaves`` and ``check_leaf_against_universe`` walk an
-unsat proof's derivation DAG and validate every external clause against
-the generating graph.  The strategies here produce graph shapes the
-shared strategies module does not: self-dependencies and non-contiguous
-version sets.
-"""
+"""Check a solution or its conflict proof against the generated dependencies."""
 
 from __future__ import annotations
 
 from hypothesis import strategies as st
 
-from nab_resolver.errors import ResolutionError, ResolutionLimitError
+from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver
 from nab_resolver.root import ROOT
 from nab_resolver.types import Incompatibility, IncompatibilityCause
 
-from ..solver_fixtures import is_proven_conflict
-from .providers import FuzzProvider
+from .providers import FuzzProvider, verify_solution
 from .strategies import PACKAGE_NAMES, non_empty_ranges, version_ranges
 
 Graph = dict[str, dict[int, dict[str, Range[int]]]]
 
 
-def solve(
+def solve_and_verify(
     graph: Graph,
     requirements: dict[str, Range[int]] | None = None,
     constraints: dict[str, Range[int]] | None = None,
-) -> tuple[dict[str, int] | None, ResolutionError | None]:
-    """Resolve ``graph`` and return ``(solution, error)``.
+) -> dict[str, int] | None:
+    """Return the selected versions or None for a proven conflict."""
+    if requirements is None:
+        requirements = graph["root"][1]
 
-    Requirements default to the graph's root dependencies, resolved
-    directly (no virtual root pin).  Iteration-limit blowups return
-    ``(None, None)``: they carry no proof to check, so callers treat
-    them as inconclusive.
-    """
-    provider = FuzzProvider(graph)
-    resolver: Resolver[str, int] = Resolver(provider, max_iterations=2000)
-    reqs = requirements if requirements is not None else graph["root"][1]
+    resolver = Resolver(FuzzProvider(graph))
     try:
-        return resolver.resolve(reqs, constraints=constraints), None
-    except ResolutionLimitError:
-        return None, None
+        solution = resolver.resolve(requirements, constraints)
     except ResolutionError as error:
-        if not is_proven_conflict(error):
+        proof = error.incompatibility
+        if isinstance(error, ResolutionTerminatedError) or proof is None:
             raise
-        return None, error
+
+        leaves = proof_leaves(proof)
+        assert leaves, "unsat proof has no external clauses"
+        for leaf in leaves:
+            check_leaf_against_universe(leaf, graph, requirements, constraints)
+        return None
+
+    verify_solution(solution, requirements, graph)
+    return solution
 
 
 def proof_leaves(

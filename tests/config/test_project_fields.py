@@ -351,7 +351,7 @@ class TestTableProjectOptions:
 
     def test_vcs_bad_value_keeps_message(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path, '[tool.nab.vcs]\npolicy = "sometimes"\n')
-        with pytest.raises(SourceConfigError, match="vcs.policy must be one of"):
+        with pytest.raises(SourceConfigError, match=r"vcs\.policy must be one of"):
             resolve_layers(SourceRoots(project_dir=tmp_path))
 
     def test_vcs_cross_file_conflict(self, tmp_path: Path) -> None:
@@ -1131,7 +1131,7 @@ class TestCrossFieldProjectOptions:
             tmp_path / "nab.toml", _MATRIX_PROJECT_TOML + 'python-order = ["desc"]\n'
         )
         with pytest.raises(
-            SourceConfigError, match="matrix.python-order must be a string, got list"
+            SourceConfigError, match=r"matrix\.python-order must be a string, got list"
         ):
             resolve_layers(SourceRoots(project_dir=tmp_path))
 

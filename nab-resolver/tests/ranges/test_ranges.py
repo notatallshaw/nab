@@ -6,11 +6,12 @@ We use int as the version type for simplicity.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 
 import pytest
 
-from nab_resolver.ranges import Range
+from nab_resolver.ranges import NEGATIVE_INFINITY, POSITIVE_INFINITY, Bound, Range
 from nab_resolver.types import RangeRelation
 
 
@@ -185,45 +186,32 @@ class TestRangeEquality:
 class TestInfinitySentinels:
     """Test the comparison operators on the infinity sentinels."""
 
-    def test_negative_infinity_comparisons(self) -> None:
-        from nab_resolver.ranges import NEGATIVE_INFINITY
+    @pytest.mark.parametrize("bound", [NEGATIVE_INFINITY, POSITIVE_INFINITY])
+    def test_copies_compare_and_hash_equally(self, bound: Bound) -> None:
+        other = copy(bound)
 
+        assert bound == other
+        assert bound <= other
+        assert bound >= other
+        assert hash(bound) == hash(other)
+        assert bound != 0
+
+    def test_negative_infinity_comparisons(self) -> None:
         assert NEGATIVE_INFINITY < 0
         assert NEGATIVE_INFINITY <= 0
-        assert NEGATIVE_INFINITY <= NEGATIVE_INFINITY
         assert not (NEGATIVE_INFINITY > 0)
-        assert NEGATIVE_INFINITY >= NEGATIVE_INFINITY
         assert not (NEGATIVE_INFINITY >= 0)
-        assert NEGATIVE_INFINITY == NEGATIVE_INFINITY
-        assert NEGATIVE_INFINITY != 0
         assert repr(NEGATIVE_INFINITY) == "-inf"
 
     def test_positive_infinity_comparisons(self) -> None:
-        from nab_resolver.ranges import POSITIVE_INFINITY
-
         assert POSITIVE_INFINITY > 0
         assert POSITIVE_INFINITY >= 0
-        assert POSITIVE_INFINITY >= POSITIVE_INFINITY
         assert not (POSITIVE_INFINITY < 0)
-        assert POSITIVE_INFINITY <= POSITIVE_INFINITY
         assert not (POSITIVE_INFINITY <= 0)
-        assert POSITIVE_INFINITY == POSITIVE_INFINITY
-        assert POSITIVE_INFINITY != 0
         assert repr(POSITIVE_INFINITY) == "+inf"
 
-    def test_infinity_hashing(self) -> None:
-        from nab_resolver.ranges import NEGATIVE_INFINITY, POSITIVE_INFINITY
-
-        hashable_set = {NEGATIVE_INFINITY, POSITIVE_INFINITY}
-        assert len(hashable_set) == 2
-        assert hash(NEGATIVE_INFINITY) == hash(NEGATIVE_INFINITY)
-        assert hash(POSITIVE_INFINITY) == hash(POSITIVE_INFINITY)
-
-    def test_module_constants_exist(self) -> None:
-        from nab_resolver.ranges import NEGATIVE_INFINITY, POSITIVE_INFINITY
-
-        assert isinstance(NEGATIVE_INFINITY, type(NEGATIVE_INFINITY))
-        assert isinstance(POSITIVE_INFINITY, type(POSITIVE_INFINITY))
+    def test_the_two_bounds_are_distinct(self) -> None:
+        assert len({NEGATIVE_INFINITY, POSITIVE_INFINITY}) == 2
 
 
 class TestRangeContainment:

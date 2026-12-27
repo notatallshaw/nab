@@ -219,7 +219,7 @@ def test_poetry_registry_and_direct_files(tmp_path: Path) -> None:
         "url": wheel.filename,
     }
     sdist = SdistArtifact("demo-1.tar.gz", "https://example.org/demo-1.tar.gz", _DIGEST)
-    with pytest.raises(LockValidationError, match="tool.poetry.source"):
+    with pytest.raises(LockValidationError, match=r"tool\.poetry\.source"):
         lock(
             IndexPin(
                 "demo", "1", "https://example.org/simple", sdist=sdist, wheels=(wheel,)

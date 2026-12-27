@@ -153,7 +153,7 @@ def test_cached_build_rejection_preserves_the_original_error() -> None:
     )
 
     with pytest.raises(
-        UnsupportedSdistError, match="built sdist requires Python >=3.13"
+        UnsupportedSdistError, match=r"built sdist requires Python >=3\.13"
     ) as first:
         provider.get_dependencies("pkg", version)
     with pytest.raises(UnsupportedSdistError) as second:

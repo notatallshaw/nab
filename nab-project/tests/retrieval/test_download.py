@@ -557,7 +557,9 @@ class TestDownloadLock:
         transport = _FakeTransport(
             {"https://example.com/foo-1.0.whl": b"x"}, status_code=503
         )
-        with pytest.raises(DownloadError, match="failed to fetch foo-1.0-py3-none-any"):
+        with pytest.raises(
+            DownloadError, match=r"failed to fetch foo-1\.0-py3-none-any"
+        ):
             download_lock(
                 LockInput(targets=_one({"foo": pin})),
                 transport,
@@ -753,7 +755,9 @@ class TestLocalIndexArtefacts:
             local_path=missing,
         )
         pin = IndexPin(name="foo", version="1.0", index="local", wheels=(wheel,))
-        with pytest.raises(DownloadError, match="failed to read foo-1.0-py3-none-any"):
+        with pytest.raises(
+            DownloadError, match=r"failed to read foo-1\.0-py3-none-any"
+        ):
             download_lock(
                 LockInput(targets=_one({"foo": pin})),
                 _FakeTransport({}),

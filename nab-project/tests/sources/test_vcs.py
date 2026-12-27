@@ -361,7 +361,7 @@ class TestProviderVcsIntegration:
             ],
             build_policy=BuildPolicy.NEVER,
         )
-        with pytest.raises(UnsupportedSdistError, match="no.*vcs_cache_dir"):
+        with pytest.raises(UnsupportedSdistError, match=r"no.*vcs_cache_dir"):
             provider.fetch_versions("foo")
 
     def test_clone_error_surfaces_as_unsupported_sdist(

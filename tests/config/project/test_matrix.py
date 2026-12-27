@@ -397,7 +397,7 @@ class TestUniversalBuildPolicy:
             + UNIVERSAL_MATRIX
             + '[tool.nab.index.pypi]\nbuild-policy = "build-remote"\n',
         )
-        with pytest.raises(ConfigError, match="index.pypi"):
+        with pytest.raises(ConfigError, match=r"index\.pypi"):
             read_pyproject_config(path)
 
     def test_index_override_without_build_policy_ok(self, tmp_path: Path) -> None:
@@ -655,7 +655,7 @@ class TestMatrix:
     def test_implementations_unknown_rejected(self, tmp_path: Path) -> None:
         body = self._matrix_body(implementations='["jython"]')
         with pytest.raises(
-            ConfigError, match="matrix.implementations has unknown entries"
+            ConfigError, match=r"matrix\.implementations has unknown entries"
         ):
             read_pyproject_config(write_pyproject(tmp_path, body))
 
@@ -705,7 +705,7 @@ class TestMatrix:
             "python = 311\n"
             'platforms = ["linux_x86_64"]\n',
         )
-        with pytest.raises(ConfigError, match="matrix.python must be a string"):
+        with pytest.raises(ConfigError, match=r"matrix\.python must be a string"):
             read_pyproject_config(path)
 
     def _python_axis_body(self, python: str) -> str:
@@ -754,7 +754,7 @@ class TestMatrix:
             "platforms = []\n",
         )
         with pytest.raises(
-            ConfigError, match="matrix.platforms must list at least one"
+            ConfigError, match=r"matrix\.platforms must list at least one"
         ):
             read_pyproject_config(path)
 
@@ -991,7 +991,7 @@ class TestMatrix:
 
     def test_platforms_must_be_a_list(self, tmp_path: Path) -> None:
         path = write_pyproject(tmp_path, self._platforms_body('"linux_x86_64"'))
-        with pytest.raises(ConfigError, match="matrix.platforms must be a list"):
+        with pytest.raises(ConfigError, match=r"matrix\.platforms must be a list"):
             read_pyproject_config(path)
 
     def test_platform_table_unknown_id_still_rejected(self, tmp_path: Path) -> None:
@@ -1055,7 +1055,7 @@ class TestMatrix:
                 '["linux_x86_64", { id = "linux_x86_64", libc = "musl" }]'
             ),
         )
-        with pytest.raises(ConfigError, match="matrix.platforms has duplicate entry"):
+        with pytest.raises(ConfigError, match=r"matrix\.platforms has duplicate entry"):
             read_pyproject_config(path)
 
     def test_same_id_free_threaded_and_gil_is_a_duplicate(self, tmp_path: Path) -> None:
@@ -1066,7 +1066,7 @@ class TestMatrix:
                 '["linux_x86_64", { id = "linux_x86_64", free-threaded = true }]'
             ),
         )
-        with pytest.raises(ConfigError, match="matrix.platforms has duplicate entry"):
+        with pytest.raises(ConfigError, match=r"matrix\.platforms has duplicate entry"):
             read_pyproject_config(path)
 
     def test_table_repeating_a_bare_id_is_a_duplicate(self, tmp_path: Path) -> None:
@@ -1075,7 +1075,7 @@ class TestMatrix:
             tmp_path,
             self._platforms_body('["linux_x86_64", { id = "linux_x86_64" }]'),
         )
-        with pytest.raises(ConfigError, match="matrix.platforms has duplicate entry"):
+        with pytest.raises(ConfigError, match=r"matrix\.platforms has duplicate entry"):
             read_pyproject_config(path)
 
     def test_free_threaded_platform(self, tmp_path: Path) -> None:
@@ -1112,7 +1112,7 @@ class TestMatrix:
             'python = ">=3.12,<3.14"\n'
             'platforms = [{ id = "linux_x86_64", free-threaded = true }]\n',
         )
-        with pytest.raises(ConfigError, match="needs CPython 3.13 or newer"):
+        with pytest.raises(ConfigError, match=r"needs CPython 3\.13 or newer"):
             read_pyproject_config(path)
 
     def test_free_threaded_rejects_pypy(self, tmp_path: Path) -> None:
@@ -1270,7 +1270,7 @@ class TestMatrix:
             "[tool.nab.matrix.python-patches]\n"
             '"3.11" = "3.12.1"\n',
         )
-        with pytest.raises(ConfigError, match="not a patch release of '3.11'"):
+        with pytest.raises(ConfigError, match=r"not a patch release of '3\.11'"):
             read_pyproject_config(path)
 
     def test_python_patches_unparseable_version_rejected(self, tmp_path: Path) -> None:

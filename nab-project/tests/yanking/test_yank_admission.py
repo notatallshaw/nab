@@ -327,7 +327,7 @@ def test_context_request_also_unwinds_before_spending_its_budget() -> None:
             policy.spend(1)
         pytest.fail("a context proof must be requested")
 
-    with pytest.raises(ResolutionTerminatedError, match="search limit|exceeded"):
+    with pytest.raises(ResolutionTerminatedError, match=r"search limit|exceeded"):
         policy.run(trial)
     assert policy.remaining <= 0
 

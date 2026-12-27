@@ -203,7 +203,9 @@ def test_retry_failures(
             if recover:
                 assert (await transport.get("https://example.com/")).content == b"ok"
             else:
-                with pytest.raises(HttpError, match="GET https://example.com/ failed"):
+                with pytest.raises(
+                    HttpError, match=r"GET https://example\.com/ failed"
+                ):
                     await transport.get("https://example.com/")
         finally:
             await transport.aclose()

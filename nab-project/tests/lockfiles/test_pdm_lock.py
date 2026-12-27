@@ -255,7 +255,7 @@ def test_pdm_loongarch_needs_an_installable_artifact(
             result["metadata"]["targets"][0]["platform"] == "manylinux_2_39_loongarch64"
         )
     else:
-        with pytest.raises(LockValidationError, match="demo.*pylock"):
+        with pytest.raises(LockValidationError, match=r"demo.*pylock"):
             write_pdm_lock(lock, {}, project_dir=tmp_path)
 
 

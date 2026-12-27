@@ -20,14 +20,13 @@ from nab_resolver.ranges import Range
 
 from .graph_oracles import (
     Graph,
-    check_leaf_against_universe,
-    proof_leaves,
     selfdep_graphs,
-    solve,
+    solve_and_verify,
     sparse_version_graphs,
 )
 from .strategies import (
     PROPERTY_SETTINGS,
+    dependency_graphs,
     empty_dep_graphs,
     graph_and_constraints,
     small_exhaustive_graphs,
@@ -38,52 +37,43 @@ pytestmark = pytest.mark.property
 PROOF_TIMEOUT_SECONDS = 120
 
 
-def _check_proof(
-    graph: Graph,
-    requirements: dict[str, Range[int]],
-    constraints: dict[str, Range[int]] | None = None,
-) -> None:
-    """Resolve and, on failure, validate every proof leaf."""
-    _, error = solve(graph, requirements=requirements, constraints=constraints)
-    if error is None:
-        return
-    assert error.incompatibility is not None
-    leaves = proof_leaves(error.incompatibility)
-    assert leaves, "unsat proof has no external clauses"
-    for leaf in leaves:
-        check_leaf_against_universe(leaf, graph, requirements, constraints)
-
-
 class TestProofLeavesAreTrueFacts:
     """Every external clause in an unsat proof is true in the universe."""
+
+    @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
+    @given(graph=dependency_graphs())
+    @PROPERTY_SETTINGS
+    def test_pinned_root(self, graph: Graph) -> None:
+        """Check the proof even when the root package is itself a solver decision."""
+        solve_and_verify(graph, {"root": Range[int].singleton(1)})
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(graph=small_exhaustive_graphs())
     @PROPERTY_SETTINGS
     def test_plain_graphs(self, graph: Graph) -> None:
         """Plain small graphs yield sound proofs."""
-        _check_proof(graph, graph["root"][1])
+        solve_and_verify(graph)
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(graph=empty_dep_graphs())
     @PROPERTY_SETTINGS
     def test_empty_dep_graphs(self, graph: Graph) -> None:
         """Graphs with empty-range dependencies yield sound proofs."""
-        _check_proof(graph, graph["root"][1])
+        solve_and_verify(graph)
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(graph=selfdep_graphs())
     @PROPERTY_SETTINGS
     def test_selfdep_graphs(self, graph: Graph) -> None:
         """Graphs with self-dependencies yield sound proofs when they fail."""
-        _check_proof(graph, graph["root"][1])
+        solve_and_verify(graph)
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(graph=sparse_version_graphs())
     @PROPERTY_SETTINGS
     def test_sparse_graphs(self, graph: Graph) -> None:
         """Graphs with non-contiguous version numbers yield sound proofs."""
-        _check_proof(graph, graph["root"][1])
+        solve_and_verify(graph)
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(case=graph_and_constraints())
@@ -93,7 +83,7 @@ class TestProofLeavesAreTrueFacts:
     ) -> None:
         """Constraint-driven failures carry sound CONSTRAINT leaves."""
         graph, constraints = case
-        _check_proof(graph, graph["root"][1], constraints)
+        solve_and_verify(graph, constraints=constraints)
 
 
 class TestDegenerateRequirements:
@@ -106,14 +96,8 @@ class TestDegenerateRequirements:
         """Requiring a nonexistent package fails with a sound proof."""
         requirements = dict(graph["root"][1])
         requirements["ghost-package"] = Range.full()
-        solution, error = solve(graph, requirements=requirements)
-        if solution is None and error is None:
-            return
-        assert solution is None, "resolved despite requiring a nonexistent package"
-        assert error is not None
-        assert error.incompatibility is not None
-        for leaf in proof_leaves(error.incompatibility):
-            check_leaf_against_universe(leaf, graph, requirements)
+
+        assert solve_and_verify(graph, requirements) is None
 
     @pytest.mark.timeout(PROOF_TIMEOUT_SECONDS)
     @given(
@@ -127,11 +111,5 @@ class TestDegenerateRequirements:
         target = packages[pkg_index % len(packages)]
         requirements = dict(graph["root"][1])
         requirements[target] = Range.empty()
-        solution, error = solve(graph, requirements=requirements)
-        if solution is None and error is None:
-            return
-        assert solution is None, "resolved despite an empty-range requirement"
-        assert error is not None
-        assert error.incompatibility is not None
-        for leaf in proof_leaves(error.incompatibility):
-            check_leaf_against_universe(leaf, graph, requirements)
+
+        assert solve_and_verify(graph, requirements) is None

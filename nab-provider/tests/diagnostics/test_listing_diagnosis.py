@@ -2075,7 +2075,7 @@ def every_shape() -> dict[str, Diagnostic]:
     blocked = [blocker("bar", diagnosis_mod.BlockerKind.DECIDED)]
     unreadable = (diagnosis_mod.MetadataBlock("No metadata for pkg==2.0"),)
     return {
-        **{kind: entry for kind, entry in diagnosis_mod.FIXED_DIAGNOSTICS.items()},
+        **diagnosis_mod.FIXED_DIAGNOSTICS,
         "no-match": diagnosis_mod.NO_MATCH,
         "upload-time-missing": empty_entry(
             [wheel("1.0", upload_time=None)], **WITH_CUTOFF

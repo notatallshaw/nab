@@ -114,7 +114,7 @@ class TestResolveGroupsToRequirements:
 
     def test_multiple_missing_includes_raise_lookuperror(self) -> None:
         groups = {"x": [{"include-group": "miss1"}, {"include-group": "miss2"}]}
-        with pytest.raises(LookupError, match="miss1.*miss2"):
+        with pytest.raises(LookupError, match=r"miss1.*miss2"):
             resolve_groups_to_requirements(groups, ("x",))
 
     def test_cyclic_include_raises_clean(self) -> None:

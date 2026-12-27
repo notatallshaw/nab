@@ -532,7 +532,7 @@ class TestRunBuildBackend:
     def test_missing_pyproject_and_setup_py(
         self, tmp_path: Path, config: ResolveInputs
     ) -> None:
-        with pytest.raises(BuildBackendError, match="no pyproject.toml or setup.py"):
+        with pytest.raises(BuildBackendError, match=r"no pyproject\.toml or setup\.py"):
             run_build_backend(tmp_path, config=config)
 
     def test_oversized_integer_pyproject(
@@ -541,7 +541,7 @@ class TestRunBuildBackend:
         (tmp_path / "pyproject.toml").write_text(
             f"[tool.other]\ncount = {oversized_integer}\n", encoding="utf-8"
         )
-        with pytest.raises(BuildBackendError, match="could not read pyproject.toml"):
+        with pytest.raises(BuildBackendError, match=r"could not read pyproject\.toml"):
             run_build_backend(tmp_path, config=config)
 
     def test_unsearchable_pyproject_reports_the_errno(
@@ -555,7 +555,9 @@ class TestRunBuildBackend:
         (tmp_path / "pyproject.toml").write_text("[build-system]\n", encoding="utf-8")
         with (
             deny_access(tmp_path / "pyproject.toml"),
-            pytest.raises(BuildBackendError, match="could not read.*Permission denied"),
+            pytest.raises(
+                BuildBackendError, match=r"could not read.*Permission denied"
+            ),
         ):
             run_build_backend(tmp_path, config=config)
 
@@ -921,7 +923,7 @@ class TestRunBuildBackend:
         )
         with pytest.raises(
             BuildBackendError,
-            match="build env setup.*could not create a temporary build directory",
+            match=r"build env setup.*could not create a temporary build directory",
         ):
             run_build_backend(tmp_path, config=config)
 
@@ -1061,7 +1063,7 @@ class TestReadBuildSystem:
         )
 
     def test_build_backend_wrong_type_raises(self) -> None:
-        with pytest.raises(BuildBackendError, match="build-backend.*must be a string"):
+        with pytest.raises(BuildBackendError, match=r"build-backend.*must be a string"):
             _read_build_system(
                 {"build-system": {"build-backend": 1234, "requires": []}}
             )
@@ -1075,7 +1077,7 @@ class TestReadBuildSystem:
         "value", ["not-a-list", ["hatchling", 42], {"a": "b"}, 1234]
     )
     def test_requires_wrong_type_raises(self, value: object) -> None:
-        with pytest.raises(BuildBackendError, match="requires.*array of strings"):
+        with pytest.raises(BuildBackendError, match=r"requires.*array of strings"):
             _read_build_system(
                 {"build-system": {"build-backend": "x", "requires": value}}
             )
@@ -1093,7 +1095,7 @@ class TestReadBuildSystem:
         assert backend_path == ("src", "vendor")
 
     def test_backend_path_wrong_type_raises(self) -> None:
-        with pytest.raises(BuildBackendError, match="backend-path.*array of strings"):
+        with pytest.raises(BuildBackendError, match=r"backend-path.*array of strings"):
             _read_build_system(
                 {
                     "build-system": {
@@ -1152,7 +1154,7 @@ class TestParseMetadata:
         with (
             deny_access(path),
             pytest.raises(
-                BuildBackendError, match="could not be read.*Permission denied"
+                BuildBackendError, match=r"could not be read.*Permission denied"
             ),
         ):
             _parse_metadata(path)
@@ -1295,7 +1297,7 @@ class TestBuildWheelExtraction:
         with zipfile.ZipFile(wheel_path, "w") as zf:
             zf.writestr("loose-file.txt", "hi")
 
-        with pytest.raises(BuildBackendError, match="no .dist-info"):
+        with pytest.raises(BuildBackendError, match=r"no \.dist-info"):
             _extract_wheel_metadata(wheel_path, tmp_path)
 
     def test_leftover_dist_info_from_another_release_raises(
@@ -1314,7 +1316,7 @@ class TestBuildWheelExtraction:
             )
             zf.writestr("bar/__init__.py", "")
 
-        with pytest.raises(BuildBackendError, match="multiple .dist-info"):
+        with pytest.raises(BuildBackendError, match=r"multiple \.dist-info"):
             _extract_wheel_metadata(wheel_path, tmp_path)
 
     def test_dist_info_for_another_distribution_raises(self, tmp_path: Path) -> None:
@@ -2147,7 +2149,7 @@ class TestBuildEnvOffline:
         manifest = tmp_path / "pyproject.toml"
         manifest.write_text('[build_system]\nrequires = []\nbuild-backend = "custom"\n')
 
-        with pytest.raises(BuildBackendError, match="setuptools.build_meta"):
+        with pytest.raises(BuildBackendError, match=r"setuptools\.build_meta"):
             run_build_backend(tmp_path, config=ResolveInputs(), offline=True)
 
         assert f"Ignoring [build_system] in {manifest}" in caplog.text
@@ -2710,7 +2712,7 @@ class TestBuildInstallPlan:
             chain=("demo 1.0",),
         )
 
-        with pytest.raises(BuildEnvError, match="cyclic build requirement: demo 1.0"):
+        with pytest.raises(BuildEnvError, match=r"cyclic build requirement: demo 1\.0"):
             env._planned_pin(self._sdist_pin(), self._tags(), [])
 
     def test_a_pin_that_is_not_from_an_index_passes_through(self) -> None:
@@ -3385,7 +3387,7 @@ class TestBuildRequirementPythonFallback:
             monkeypatch.setenv(f"NAB_TEST_PYTHON_{version}", ">=999")
 
         with (
-            pytest.raises(BuildEnvError, match="requires Python >=999.*host") as exc,
+            pytest.raises(BuildEnvError, match=r"requires Python >=999.*host") as exc,
             env,
         ):
             pytest.fail("an incompatible build requirement was installed")
@@ -3628,7 +3630,7 @@ class TestBuildRequirementBuildFailures:
             )
 
         monkeypatch.setattr("nab_project.resolve.FetchCoordinator", coordinator)
-        with pytest.raises(BuildEnvError, match="build requirement demo 1.0") as info:
+        with pytest.raises(BuildEnvError, match=r"build requirement demo 1\.0") as info:
             self._env()._build_requirement(self.PENDING, tmp_path)
 
         assert isinstance(info.value.__cause__, BuildBackendError)
@@ -3882,7 +3884,7 @@ class TestBuiltWheelValidation:
             make_installable_wheel(wheel, "other", "1.0")
 
         with pytest.raises(
-            BuildEnvError, match="(unreadable|no readable) wheel"
+            BuildEnvError, match=r"(unreadable|no readable) wheel"
         ) as exc:
             requirements_mod._check_built_wheel(
                 self.PENDING, wheel, ResolveTarget.for_host(), ()
@@ -4128,7 +4130,9 @@ class TestInstallWheelsCorruptArtifact:
         installer = self._installer(tmp_path)
         corrupt = tmp_path / "setuptools-70.0.0-py3-none-any.whl"
         corrupt.write_bytes(b"<html><body>404 Not Found</body></html>")
-        with pytest.raises(BuildEnvError, match="setuptools-70.0.0-py3-none-any.whl"):
+        with pytest.raises(
+            BuildEnvError, match=r"setuptools-70\.0\.0-py3-none-any\.whl"
+        ):
             installer.replace([corrupt], self._scheme(tmp_path))
 
     def test_truncated_wheel_raises_build_env_error(self, tmp_path: Path) -> None:

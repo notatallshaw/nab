@@ -551,7 +551,7 @@ class TestTomlSources:
         # A standalone nab.toml has no other parser, so a typo'd top-level
         # key must fail here rather than be silently dropped.
         path = write_toml(tmp_path / "nab.toml", 'resolutionn = "lowest"\n')
-        with pytest.raises(SourceConfigError, match="resolutionn.*not a valid"):
+        with pytest.raises(SourceConfigError, match=r"resolutionn.*not a valid"):
             discover_layers(SourceRoots(user_toml=path))
 
     def test_unknown_key_in_pyproject_errors(self, tmp_path: Path) -> None:
@@ -562,7 +562,7 @@ class TestTomlSources:
             tmp_path / "pyproject.toml",
             '[tool.nab]\nresolutionn = "lowest"\n',
         )
-        with pytest.raises(SourceConfigError, match="resolutionn.*not a valid"):
+        with pytest.raises(SourceConfigError, match=r"resolutionn.*not a valid"):
             discover_layers(SourceRoots(project_dir=path.parent, pyproject=path))
 
     def test_unknown_key_in_pyproject_recorded_when_collecting(
@@ -684,7 +684,7 @@ class TestDiscoverAndMissing:
         pyproject = write_project_with_settings(tmp_path)
         with (
             deny_access(pyproject),
-            pytest.raises(SourceConfigError, match="cannot read .*Permission denied"),
+            pytest.raises(SourceConfigError, match=r"cannot read .*Permission denied"),
         ):
             discover_layers(SourceRoots(project_dir=tmp_path))
 

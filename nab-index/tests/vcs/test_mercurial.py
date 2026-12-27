@@ -197,7 +197,7 @@ def test_hg_refuses_unverified_client_versions(
     client.version = version
     request = VcsRequest("hg", "file:///tmp/demo", _NODE, "")
 
-    with pytest.raises(VcsCloneError, match="requires hg 6.3.2 or newer"):
+    with pytest.raises(VcsCloneError, match=r"requires hg 6\.3\.2 or newer"):
         prepare_clone(tmp_path, request, require_pin=True)
 
     assert len(client.calls) == 1
