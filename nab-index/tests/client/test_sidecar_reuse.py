@@ -284,3 +284,52 @@ def test_concurrent_variants_merge_into_the_current_version() -> None:
     asyncio.run(read())
 
     assert transport.requests == [_FIRST, _SECOND]
+
+
+@pytest.mark.parametrize(
+    "state", ["present", "missing", "changed", "different-digest", "evicted"]
+)
+def test_return_to_a_release_rechecks_its_cached_sidecar(
+    tmp_path: Path, state: str
+) -> None:
+    cache = OnDiskCache(tmp_path, _INDEX)
+    alternate = _FIRST.replace("demo-1.0", "demo-2.0")
+    third = _FIRST.replace("demo-1.0", "demo-3.0")
+    expected = _BODY
+    if state == "different-digest":
+        expected = _BODY.replace(b"\n\n", b"\nRequires-Dist: extra\n\n")
+
+    bodies = {
+        _FIRST: _BODY,
+        alternate: _BODY.replace(b"Version: 1.0", b"Version: 2.0"),
+        third: _BODY.replace(b"Version: 1.0", b"Version: 3.0"),
+        _SECOND: expected,
+    }
+    transport = SidecarTransport(bodies)
+    releases = [("1.0", _FIRST), ("2.0", alternate)]
+    if state == "evicted":
+        releases.append(("3.0", third))
+
+    async def read() -> str:
+        async with CachedAsyncSimpleClient(transport, cache, _INDEX) as client:
+            for version, url in releases:
+                digest = "sha256", hashlib.sha256(bodies[url]).hexdigest()
+                await client.get_metadata_text("demo", version, url, digest)
+
+            if state == "missing":
+                cache._metadata_path("demo", _FIRST).unlink()
+            elif state == "changed":
+                cache.put_metadata("demo", _FIRST, "replaced after verification")
+
+            return await client.get_metadata_text(
+                "demo", "1.0", _SECOND, ("sha256", hashlib.sha256(expected).hexdigest())
+            )
+
+    result = asyncio.run(read())
+
+    assert result == expected.decode()
+    assert cache.get_metadata("demo", _SECOND) == result
+    requests = [url for _, url in releases]
+    if state != "present":
+        requests.append(_SECOND)
+    assert transport.requests == requests
