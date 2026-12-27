@@ -219,8 +219,9 @@ over its own scope:
 .venv/bin/nox -s "types(checker='pyright')"   # or mypy, ty, pyrefly, zuban
 ```
 
-All five checkers cover the packages and the scripts in `tasks/`. See `TYPED_TREES` in `noxfile.py`
-for the shared paths. Pyright also checks the test directories listed under `[tool.pyright]` in
+All five checkers cover the packages, benchmarks, build fixtures and scripts in `tasks/`. See
+`TYPED_TREES` and `TYPED_SCRIPTS` in `noxfile.py` for the shared paths. Pyright also checks the test
+suites and their fixtures. Its workspace roots are listed under `[tool.pyright]` in
 `pyproject.toml`.
 
 ## The build backend

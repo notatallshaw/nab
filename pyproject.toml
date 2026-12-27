@@ -443,8 +443,9 @@ exclude = [
 "tasks/{refresh_locks,release,update_lock_pr,verify_published}.py" = ["S603"]
 "tasks/ci/select_tests.py" = ["S603", "S607"]
 
-# Sphinx reads the configuration directly.
+# Sphinx and pytest load these files outside Python packages.
 "docs/conf.py" = ["INP001"]
+"nab-{index,project}/conftest.py" = ["INP001"]
 # Local imports are the behavior under test in the deferred engine fixture.
 "tasks/engine_markersets_fixtures/deferred.py" = ["PLC0415"]
 
@@ -501,7 +502,6 @@ ignore = [
     "COM812", "COM819",
 
     # Individual rules.
-    "ANN401",  # Dynamic hooks and fixtures accept heterogeneous values.
     "CPY001",  # Each distribution ships its licence.
     "TID252",  # Imports within a distribution are relative.
 ]
@@ -582,65 +582,21 @@ reportUnknownVariableType = "none"
 reportPrivateUsage = "none"
 # Defensive checks also reject values supplied outside the annotated API.
 reportUnnecessaryIsInstance = "none"
-# Nox uses the standalone script paths here to build the file lists for
-# the other checkers. Pyright also checks the listed test directories.
+# Include each distribution's tests and shared fixtures.
 include = [
-    "nab-resolver/src",
-    "nab-resolver/tests",
-    "nab-markersets/src",
-    "nab-markersets/tests",
-    "nab-candidates/src",
-    "nab-candidates/tests",
-    "nab-provider/src",
-    "nab-provider/tests",
-    "nab-project/src",
-    "nab-project/tests/builds",
-    "nab-project/tests/inputs",
-    "nab-project/tests/universal",
-    "nab-project/tests/yanking",
-    "nab-project/test-support",
-    "nab-index/src",
-    "nab-index/tests",
+    "benchmarks",
+    "conftest.py",
+    "docs/conf.py",
+    "nab-candidates",
+    "nab-index",
+    "nab-markersets",
+    "nab-project",
+    "nab-provider",
+    "nab-resolver",
+    "noxfile.py",
     "src",
-    "tests/_dispatch_fixture.py",
-    "tests/cli_bijection.py",
-    "tests/console_shutdown_check.py",
-    "tests/dispatch_order_check.py",
-    "tests/entry_import_failure.py",
-    "tests/_hidden_backend.py",
-    "tests/lazy_import_checks.py",
     "tasks",
     "tests",
-    "noxfile.py",
-    "benchmarks",
-    "nab-project/tests/benchmark",
-    "nab-project/tests/lockfiles",
-    "nab-project/tests/packaging_provider.py",
-    "nab-project/tests/property_python",
-    "nab-project/tests/resolution",
-    "nab-project/tests/retrieval",
-    "nab-project/tests/sources",
-    "nab-project/test-support/nab_test_support/archives.py",
-    "nab-project/test-support/nab_test_support/lockfiles.py",
-    "nab-project/test-support/nab_test_support/property_budgets.py",
-    "nab-project/test-support/nab_test_support/coordinator.py",
-    "nab-project/tests/data/backends/cache_backend.py",
-    "nab-project/tests/data/backends/inspect_installation.py",
-    "nab-project/tests/data/backends/legacy_backend.py",
-    "nab-project/tests/data/backends/metadata_backend.py",
-    "nab-project/tests/data/backends/project_backend.py",
-    "nab-project/tests/data/backends/sdist_backend.py",
-    "nab-project/tests/data/backends/wheel_backend.py",
-    "nab-project/tests/data/backends/wheels.py",
-    "nab-index/tests/cache/atomic_fd_checks.py",
-    "nab-index/tests/http_backend_install_checks.py",
-    "nab-project/tests/retrieval/test_project_fetch_port.py",
-    "nab-candidates/tests/test_solver_only.py",
-    "nab-provider/tests/test_provider_imports.py",
-    "nab-provider/tests/selection/test_version_candidate_integration.py",
-    "nab-provider/tests/diagnostics/priority_conflict_case.py",
-    "tests/native_install_checks.py",
-    "nab-resolver/tests/ranges/range_hash_seed_checks.py",
 ]
 # Editable installs hide the workspace packages from pyright's auto-detection;
 # point it at the source trees directly so cross-package imports resolve.
@@ -674,6 +630,7 @@ project-includes = [
     "src",
     "tasks",
     "benchmarks",
+    "nab-project/tests/data/backends",
 ]
 
 [tool.pyrefly.errors]
