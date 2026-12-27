@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
-import tarfile
+import tempfile
 import threading
 import zipfile
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
-from typing import Any, NoReturn
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -23,9 +25,11 @@ from packaging.version import InvalidVersion, Version
 
 from nab_index.cache import CachePolicy, OnDiskCache
 from nab_index.http.httpx import HttpxAsyncTransport
+from nab_index.http.transport import AsyncHttpTransport
 from nab_index.http.urllib3 import Urllib3AsyncTransport
 from nab_index.simple.local import LocalIndexClient, UnreadableLocalIndexError
-from nab_project._build import remote as project_remote_build
+from nab_project import build_backend
+from nab_project._compat import override
 from nab_project.fetch.coordinator import FetchCoordinator
 from nab_project.inputs import ResolveInputs
 from nab_project.resolve import resolve_with_coordinator
@@ -153,19 +157,12 @@ def _make_sdist_targz(body: bytes = b"[project]\nname = 'pkg'\n") -> bytes:
 
 _SDIST_TARGZ = _make_sdist_targz()
 
-# Dynamic deps take the PEP 517 build path, and the build requirement gives
-# the build env something to fetch.
-_DYNAMIC_SDIST_TARGZ = _make_sdist_targz(
+# A ZIP exercises extraction even on Python versions without the tar data filter.
+_DYNAMIC_PROJECT = (
     b'[project]\nname = "pkg"\nversion = "1.0"\ndynamic = ["dependencies"]\n\n'
     b'[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
 )
-
-# Extraction requires the tar data filter (PEP 706), so skip the paths that
-# actually extract on a Python that lacks it (before 3.10.12 / 3.11.4 / 3.12).
-requires_data_filter = pytest.mark.skipif(
-    not hasattr(tarfile, "data_filter"),
-    reason="sdist extraction requires the tar data filter (PEP 706)",
-)
+_DYNAMIC_SDIST = build_zip([("pkg-1.0/pyproject.toml", _DYNAMIC_PROJECT)])
 
 
 class TestFetchVersions:
@@ -842,9 +839,8 @@ class TestNoVersionsReasons:
             "the index lists this package but nab cannot reach any of its links"
         )
 
-    @respx.mock
     def test_remote_html_page_of_unreachable_links_names_the_links(
-        self, tmp_path: Path
+        self, tmp_path: Path, respx_mock: respx.MockRouter
     ) -> None:
         """A page served as HTML reads like the same page served as JSON.
 
@@ -852,7 +848,7 @@ class TestNoVersionsReasons:
         the conversion to JSON has to keep the anchor for the page to read
         as unreachable rather than absent.
         """
-        respx.get(f"{DEFAULT_INDEX_URL}foo/").mock(
+        respx_mock.get(f"{DEFAULT_INDEX_URL}foo/").mock(
             return_value=httpx.Response(
                 200,
                 headers={"content-type": "text/html"},
@@ -939,33 +935,22 @@ class TestNoVersionsReasons:
         [
             pytest.param(
                 [make_wheel("2.0", requires_python=">=3.13"), make_wheel("1.0")],
-                lambda coordinator: Provider(
-                    coordinator, target=ResolveTarget.for_host_python("3.9.0")
-                ),
+                partial(Provider, target=ResolveTarget.for_host_python("3.9.0")),
                 "no version in range supports Python 3.9",
                 id="requires-python",
             ),
             pytest.param(
                 [
-                    WheelFile(
-                        filename="pkg-2.0-cp311-cp311-win_amd64.whl",
-                        url="https://example.com/pkg-2.0-cp311-cp311-win_amd64.whl",
-                        version="2.0",
-                        requires_python=None,
-                        has_metadata=True,
-                        upload_time=None,
-                    ),
+                    make_wheel("2.0", tag="cp311-cp311-win_amd64"),
                     make_wheel("1.0"),
                 ],
-                lambda coordinator: Provider(coordinator, target=_LINUX311),
+                partial(Provider, target=_LINUX311),
                 "no wheel in range matches this platform or Python",
                 id="wheel-tags",
             ),
             pytest.param(
                 [make_sdist("2.0"), make_wheel("1.0")],
-                lambda coordinator: Provider(
-                    coordinator, dist_policy=DistPolicy.WHEEL_ONLY
-                ),
+                partial(Provider, dist_policy=DistPolicy.WHEEL_ONLY),
                 'dist-policy = "wheel-only" excluded every version in range',
                 id="dist-policy",
             ),
@@ -974,8 +959,8 @@ class TestNoVersionsReasons:
                     make_wheel("2.0", upload_time="2024-06-01T00:00:00Z"),
                     make_wheel("1.0", upload_time="2024-01-01T00:00:00Z"),
                 ],
-                lambda coordinator: Provider(
-                    coordinator,
+                partial(
+                    Provider,
                     uploaded_prior_to=datetime(2024, 3, 1, tzinfo=timezone.utc),
                 ),
                 "uploaded-prior-to excluded every version in range",
@@ -989,16 +974,10 @@ class TestNoVersionsReasons:
         build: Callable[[FakeFetchPort], Provider],
         line: str,
     ) -> None:
-        """An in-range release a filter dropped names the filter that dropped it.
-
-        Each listing keeps an out-of-range 1.0, so the package still has a
-        surviving version and only the 2.0 the requirement asks for was
-        filtered away.  Four listings, four different lines: the two rungs a
-        config key turns on name that key, and the two that answer to no key
-        name the target they judged against.
-        """
+        """Keep version 1.0 listed while the filter excludes the requested 2.0."""
         coordinator = make_coordinator(listing, package="foo")
         provider = build(coordinator)
+
         assert provider.choose_version("foo", SpecifierSet(">=2").to_range()) is None
         assert short_reason(provider, "foo") == line
 
@@ -1073,24 +1052,13 @@ class TestNoVersionsReasons:
         say so rather than blame requires-python.
         """
         wheels = [
-            WheelFile(
-                filename=f"foo-1.0-cp311-cp311-{tag}.whl",
-                url=f"https://example.com/foo-1.0-cp311-cp311-{tag}.whl",
-                version="1.0",
-                requires_python=None,
-                has_metadata=True,
-                upload_time=None,
-            )
-            for tag in ("win_amd64", "win32")
+            make_wheel(package="foo", tag=f"cp311-cp311-{platform}")
+            for platform in ("win_amd64", "win32")
         ]
-        coordinator = make_coordinator(wheels, package="foo")
-        provider = Provider(
-            coordinator,
-            target=ResolveTarget.for_declared(
-                python_version="3.11", spec=PlatformSpec("linux_x86_64")
-            ),
-        )
-        provider.choose_version("foo", SpecifierSet("").to_range())
+        provider = Provider(make_coordinator(wheels, package="foo"), target=_LINUX311)
+
+        provider.choose_version("foo", VersionRange.full())
+
         assert rendered_reason(provider, "foo") == (
             "no wheel matches this platform or Python"
             "\nno wheel's tags are compatible with the resolve target"
@@ -1108,25 +1076,14 @@ class TestNoVersionsReasons:
         blame wheel tags and claim no sdist when 1.0 was really dropped
         by requires-python.
         """
-        listing = [
-            WheelFile(
-                filename="foo-2.0-cp311-cp311-win_amd64.whl",
-                url="https://example.com/foo-2.0-cp311-cp311-win_amd64.whl",
-                version="2.0",
-                requires_python=None,
-                has_metadata=True,
-                upload_time=None,
-            ),
-            make_wheel("1.0", requires_python=">=3.13"),
+        wheels = [
+            make_wheel("2.0", package="foo", tag="cp311-cp311-win_amd64"),
+            make_wheel("1.0", package="foo", requires_python=">=3.13"),
         ]
-        coordinator = make_coordinator(listing, package="foo")
-        provider = Provider(
-            coordinator,
-            target=ResolveTarget.for_declared(
-                python_version="3.11", spec=PlatformSpec("linux_x86_64")
-            ),
-        )
-        provider.choose_version("foo", SpecifierSet("").to_range())
+        provider = Provider(make_coordinator(wheels, package="foo"), target=_LINUX311)
+
+        provider.choose_version("foo", VersionRange.full())
+
         assert rendered_reason(provider, "foo") == (
             "requires-python and wheel tags excluded every file"
             "\nrequires-python excluded 1 file (1.0 requires >=3.13, the resolve"
@@ -1136,33 +1093,18 @@ class TestNoVersionsReasons:
             "\nthe files nab read hold no sdist to build from"
         )
 
-    def test_tag_rejected_wheel_does_not_deny_a_filtered_sdist(self) -> None:
-        """A tag-rejected wheel must not deny an sdist that was filtered.
+    @pytest.mark.parametrize("wheel_version", ["1.0", "2.0"])
+    def test_tag_rejected_wheel_keeps_the_filtered_sdist_reason(
+        self, wheel_version: str
+    ) -> None:
+        """A platform mismatch must preserve the Python rejection for the sdist."""
+        wheel = make_wheel(wheel_version, package="foo", tag="cp311-cp311-win_amd64")
+        source = make_sdist("1.0", package="foo", requires_python=">=3.13")
+        coordinator = make_coordinator([wheel, source], package="foo")
+        provider = Provider(coordinator, target=_LINUX311)
 
-        ``foo`` 2.0 ships only a Windows wheel the Linux target refuses,
-        and ``foo`` 1.0 ships an sdist dropped by its ``requires-python``.
-        The reason must not claim "no sdist is available" when one is on
-        the index: it names the rejected tags and the filtered sdist.
-        """
-        listing = [
-            WheelFile(
-                filename="foo-2.0-cp311-cp311-win_amd64.whl",
-                url="https://example.com/foo-2.0-cp311-cp311-win_amd64.whl",
-                version="2.0",
-                requires_python=None,
-                has_metadata=True,
-                upload_time=None,
-            ),
-            make_sdist("1.0", requires_python=">=3.13"),
-        ]
-        coordinator = make_coordinator(listing, package="foo")
-        provider = Provider(
-            coordinator,
-            target=ResolveTarget.for_declared(
-                python_version="3.11", spec=PlatformSpec("linux_x86_64")
-            ),
-        )
-        provider.choose_version("foo", SpecifierSet("").to_range())
+        provider.choose_version("foo", VersionRange.full())
+
         assert rendered_reason(provider, "foo") == (
             "requires-python and wheel tags excluded every file"
             "\nrequires-python excluded 1 file (1.0 requires >=3.13, the resolve"
@@ -1184,114 +1126,38 @@ class TestNoVersionsReasons:
             "\n     The project-wide dist-policy setting rejected these files."
         )
 
-    def test_tag_excluded_wheel_with_filtered_sdist_keeps_the_sdist(self) -> None:
-        """A tag-excluded wheel beside a filtered sdist must not deny the sdist.
-
-        The sdist is on the index, dropped only by requires-python, so the
-        reason may not claim ``the files nab read hold no sdist to build from``: it has
-        to read present-but-filtered like the no-tag-excluded branch does.
-        """
-        wheel = WheelFile(
-            filename="foo-1.0-cp311-cp311-win_amd64.whl",
-            url="https://example.com/foo-1.0-cp311-cp311-win_amd64.whl",
-            version="1.0",
-            requires_python=None,
-            has_metadata=True,
-            upload_time=None,
-        )
-        sdist = SdistFile(
-            filename="foo-1.0.tar.gz",
-            url="https://example.com/foo-1.0.tar.gz",
-            version="1.0",
-            requires_python=">=3.13",
-            upload_time=None,
-        )
-        coordinator = make_coordinator([wheel, sdist], package="foo")
-        provider = Provider(
-            coordinator,
-            target=ResolveTarget.for_declared(
-                python_version="3.11", spec=PlatformSpec("linux_x86_64")
-            ),
-        )
-        provider.choose_version("foo", SpecifierSet("").to_range())
-        reason = rendered_reason(provider, "foo")
-        assert "no sdist is available" not in reason
-        assert reason == (
-            "requires-python and wheel tags excluded every file"
-            "\nrequires-python excluded 1 file (1.0 requires >=3.13, the resolve"
-            " targets Python 3.11)"
-            "\nno wheel's tags are compatible with the resolve target"
-            " (1 wheel rejected)"
-        )
-
     def test_get_reason_returns_none_for_unknown_package(self) -> None:
         """Packages without a recorded reason return ``None``."""
         coordinator = make_coordinator([], package="foo")
         provider = Provider(coordinator)
         assert short_reason(provider, "never-asked") is None
 
-    def test_lookahead_rejection_names_the_blocker(self) -> None:
-        """When every candidate is rejected by look-ahead because a
-        transitive dep conflicts with a decided package, the recorded
-        reason names the blocker rather than saying ``no version
-        matches the requirement``.
-
-        Scenario: ``foo`` 1.0 requires ``bar==2.0``.  The resolver
-        has already decided ``bar==1.0``.  ``choose_version("foo",
-        full())`` returns ``None`` because every candidate is
-        blocked by the bar decision.  The recorded reason should
-        mention bar.
-        """
+    @staticmethod
+    def _provider_requiring_bar(requirement: str) -> Provider:
         coordinator = make_coordinator(
-            [make_wheel("1.0")],
-            metadata_text=(
-                "Metadata-Version: 2.1\n"
-                "Name: foo\n"
-                "Version: 1.0\n"
-                "Requires-Dist: bar==2.0\n"
-            ),
+            [make_wheel(package="foo")],
+            metadata_text=make_metadata("foo", "1.0", requirement),
             package="foo",
         )
-        provider = Provider(
+        return Provider(
             coordinator,
             target=_PY312,
             root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
         )
-        # Pretend the resolver decided bar==1.0 already.
-        provider.solution_decisions["bar"] = V("1.0")
-        result = provider.choose_version("foo", VersionRange.full())
-        assert result is None
-        reason = rendered_reason(provider, "foo")
-        assert "bar" in reason
-        assert reason.startswith("every version in range needs bar in ==2.0")
 
-    def test_blocker_reason_outlives_a_later_empty_range(self) -> None:
-        """A later ask over an empty range keeps the blocker reason.
+    @pytest.mark.parametrize("empty_retry", [False, True])
+    def test_decision_rejection_names_the_required_and_selected_versions(
+        self, *, empty_retry: bool
+    ) -> None:
+        provider = self._provider_requiring_bar("bar==2.0")
+        provider.receive_partial_solution_hint({}, {"bar": V("1.0")})
 
-        ``foo`` 1.0 requires ``bar==2.0`` and the resolver has already
-        decided ``bar==1.0``, so the reason naming bar must survive a
-        second ask that finds no candidate at all.
-        """
-        coordinator = make_coordinator(
-            [make_wheel("1.0")],
-            metadata_text=(
-                "Metadata-Version: 2.1\n"
-                "Name: foo\n"
-                "Version: 1.0\n"
-                "Requires-Dist: bar==2.0\n"
-            ),
-            package="foo",
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
-        )
-        provider.solution_decisions["bar"] = V("1.0")
         assert provider.choose_version("foo", VersionRange.full()) is None
-
-        # Nothing falls in this range, so the second ask has no blockers.
-        assert provider.choose_version("foo", SpecifierSet(">=5.0").to_range()) is None
+        if empty_retry:
+            # A later scan with no candidates must preserve the earlier reason.
+            assert (
+                provider.choose_version("foo", SpecifierSet(">=5.0").to_range()) is None
+            )
 
         assert rendered_reason(provider, "foo") == (
             "every version in range needs bar in ==2.0, but the resolve chose bar 1.0"
@@ -1363,51 +1229,30 @@ class TestNoVersionsReasons:
         assert "<VersionRange" not in reason
         assert "needs bar in ==2.0, but your project requires bar ==1.0" in reason
 
-    def test_range_block_rejection_names_the_blocker(self) -> None:
-        """Same as above but the blocker is a positive-range constraint
-        rather than a singleton decision.  ``foo`` 1.0 requires
-        ``bar==2.0``; the solution's positive range for ``bar`` is
-        ``<2.0`` (set by some other dependency that has not yet been
-        decided).
-        """
-        coordinator = make_coordinator(
-            [make_wheel("1.0")],
-            metadata_text=(
-                "Metadata-Version: 2.1\n"
-                "Name: foo\n"
-                "Version: 1.0\n"
-                "Requires-Dist: bar==2.0\n"
-            ),
-            package="foo",
+    @pytest.mark.parametrize(
+        ("required", "held"), [("==2.0", "<2.0"), (">2.0", "==2.0.post1")]
+    )
+    def test_range_rejection_names_both_specifiers(
+        self, required: str, held: str
+    ) -> None:
+        provider = self._provider_requiring_bar("bar" + required)
+        provider.receive_partial_solution_hint(
+            {"bar": SpecifierSet(held).to_range()}, {}
         )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
+
+        assert provider.choose_version("foo", VersionRange.full()) is None
+
+        assert rendered_reason(provider, "foo") == (
+            f"every version in range needs bar in {required}, but the resolve holds bar in {held}"
         )
-        pos_range = SpecifierSet("<2.0").to_range()
-        provider.solution_ranges["bar"] = pos_range
-        result = provider.choose_version("foo", VersionRange.full())
-        assert result is None
-        reason = rendered_reason(provider, "foo")
-        # foo requires bar==2.0; the message must name that, not the solution range.
-        assert "<VersionRange" not in reason
-        assert "AFTER_LOCALS" not in reason
-        assert "needs bar in ==2.0, but the resolve holds bar in <2.0" in reason
-        assert "disjoint with current solution range" not in reason
 
     def test_a_rejected_scan_spells_no_range_until_the_report(self) -> None:
-        """A capture keeps the ranges; the report is where they get spelled.
-
-        An ask that returns nothing is ordinary backtracking, so a resolve
-        that goes on to succeed reads none of what the scan recorded.  The
-        three ``foo`` versions are rejected down the three capture paths, so
-        the count covers all of them.
-        """
+        """Only formatting the final report should render the three rejections."""
 
         class CountsSpelledRanges(Provider):
             spelled = 0
 
+            @override
             def format_range(self, constraint: RangeProtocol[Version]) -> str:
                 self.spelled += 1
                 return super().format_range(constraint)
@@ -1428,8 +1273,9 @@ class TestNoVersionsReasons:
                 "bar": SpecifierSet("==1.0").to_range(),
             },
         )
-        provider.solution_decisions["baz"] = V("1.0")
-        provider.solution_ranges["qux"] = SpecifierSet("<2.0").to_range()
+        provider.receive_partial_solution_hint(
+            {"qux": SpecifierSet("<2.0").to_range()}, {"baz": V("1.0")}
+        )
 
         assert provider.choose_version("foo", VersionRange.full()) is None
         assert provider.spelled == 0
@@ -1439,8 +1285,8 @@ class TestNoVersionsReasons:
         assert "needs baz in ==2.0, but the resolve chose baz 1.0" in reason
         assert "needs qux in ==2.0, but the resolve holds qux in <2.0" in reason
 
-        # One declared range each, plus a held range for the two blockers
-        # standing in one; the decided blocker's side is a version.
+        # Three declared ranges and two held ranges need formatting. The
+        # remaining blocker is a selected version.
         assert provider.spelled == 5
 
     @pytest.mark.parametrize("cache_listing", [True, False])
@@ -1471,7 +1317,10 @@ class TestNoVersionsReasons:
         )
         if cache_listing:
             provider.fetch_versions("bar")
-        provider.solution_ranges["bar"] = SpecifierSet("==5.0").to_range()
+
+        provider.receive_partial_solution_hint(
+            {"bar": SpecifierSet("==5.0").to_range()}, {}
+        )
 
         assert provider.choose_version("foo", VersionRange.full()) is None
 
@@ -1482,7 +1331,7 @@ class TestNoVersionsReasons:
             "needs bar in ==3.0 or ==1.0, but the resolve holds bar in ==5.0" in reason
         )
 
-    def test_declared_pins_covering_the_listing_keep_their_spelling(self) -> None:
+    def test_declared_pins_covering_the_listing_stay_explicit(self) -> None:
         """Pins covering every listed version stay on the line.
 
         ``bar`` publishes only the two versions ``foo`` pins. Formatting their
@@ -1505,7 +1354,9 @@ class TestNoVersionsReasons:
             root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
         )
         provider.fetch_versions("bar")
-        provider.solution_ranges["bar"] = SpecifierSet("==2.0").to_range()
+        provider.receive_partial_solution_hint(
+            {"bar": SpecifierSet("==2.0").to_range()}, {}
+        )
 
         assert provider.choose_version("foo", VersionRange.full()) is None
 
@@ -1544,67 +1395,6 @@ class TestNoVersionsReasons:
             "needs bar in no version, but your project requires bar any version"
             in reason
         )
-
-    def test_post_release_pin_blocker_spells_both_sides_as_specifiers(self) -> None:
-        """``bar>2.0`` excludes 2.0's post releases, so it is disjoint with
-        ``==2.0.post1``.  Both sides read as the specifiers a user would write,
-        so the reader can see why they do not overlap.
-        """
-        coordinator = make_coordinator(
-            [make_wheel("1.0")],
-            metadata_text=(
-                "Metadata-Version: 2.1\n"
-                "Name: foo\n"
-                "Version: 1.0\n"
-                "Requires-Dist: bar>2.0\n"
-            ),
-            package="foo",
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
-        )
-        provider.solution_ranges["bar"] = SpecifierSet("==2.0.post1").to_range()
-        result = provider.choose_version("foo", VersionRange.full())
-        assert result is None
-        reason = rendered_reason(provider, "foo")
-        assert "needs bar in >2.0, but the resolve holds bar in ==2.0.post1" in reason
-
-    def test_decision_block_rejection_names_the_requirement(self) -> None:
-        """The decision-block diagnostic names the candidate's real
-        requirement, mirroring the range-block path.  ``foo`` 1.0 requires
-        ``bar==2.0`` and the resolver has already decided ``bar==1.0``, so
-        every ``foo`` candidate is rejected.  The message must name the
-        ``bar==2.0`` foo needs, not ``requires bar != 1.0`` (which wrongly
-        implies any bar other than 1.0 would satisfy foo).
-
-        The ranges are spelled out rather than interpolated, so the
-        assertion fails if the message ever prints the debug repr again.
-        """
-        coordinator = make_coordinator(
-            [make_wheel("1.0")],
-            metadata_text=(
-                "Metadata-Version: 2.1\n"
-                "Name: foo\n"
-                "Version: 1.0\n"
-                "Requires-Dist: bar==2.0\n"
-            ),
-            package="foo",
-        )
-        provider = Provider(
-            coordinator,
-            target=_PY312,
-            root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
-        )
-        provider.solution_decisions["bar"] = V("1.0")
-        result = provider.choose_version("foo", VersionRange.full())
-        assert result is None
-        reason = rendered_reason(provider, "foo")
-        assert "<VersionRange" not in reason
-        assert "AFTER_LOCALS" not in reason
-        assert "needs bar in ==2.0, but the resolve chose bar 1.0" in reason
-        assert "requires bar != 1.0" not in reason
 
 
 def _sdist_entry(version: str) -> dict[str, object]:
@@ -2647,10 +2437,7 @@ class TestLocalSources:
         ids=["no-project-table", "dynamic-version"],
     )
     def test_built_source_name_mismatch_points_at_the_project(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        body: str,
+        self, tmp_path: Path, body: str
     ) -> None:
         """The mismatch message points at the built project rather than a key.
 
@@ -2658,19 +2445,7 @@ class TestLocalSources:
         ``[project]`` table has no key to blame.
         """
         self._write_local(tmp_path, body)
-
-        built = WheelMetadata(
-            name="bar",
-            version=V("2.3.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata",
-            lambda _path, **_kwargs: built,
-        )
-
+        built = WheelMetadata("bar", V("2.3.0"))
         coordinator = make_coordinator([], package="foo")
         provider = Provider(
             coordinator,
@@ -2678,9 +2453,15 @@ class TestLocalSources:
             build_policy=BuildPolicy.BUILD_LOCAL,
         )
 
-        with pytest.raises(SourceNameMismatchError) as excinfo:
+        with (
+            patch.object(
+                build_backend, "extract_metadata", autospec=True, return_value=built
+            ) as extract,
+            pytest.raises(SourceNameMismatchError) as excinfo,
+        ):
             provider.fetch_versions("foo")
 
+        extract.assert_called_once()
         msg = str(excinfo.value)
         assert "[project].name" not in msg
         assert (
@@ -2688,16 +2469,8 @@ class TestLocalSources:
             f" {tmp_path} is named 'bar'" in msg
         )
 
-    def test_build_local_source_failure_propagates(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_build_local_source_failure_propagates(self, tmp_path: Path) -> None:
         """A backend failure under BUILD_LOCAL surfaces as UnsupportedSdistError."""
-        from nab_project import (
-            build_backend,
-        )
-
         self._write_local(
             tmp_path,
             """
@@ -2708,24 +2481,23 @@ class TestLocalSources:
             """,
         )
 
-        def boom(_path: Path, **_kwargs: object) -> None:
-            raise build_backend.BuildBackendError("backend exploded")
-
-        monkeypatch.setattr("nab_project.build_backend.extract_metadata", boom)
         coordinator = make_coordinator([], package="foo")
         provider = Provider(
             coordinator,
             local_sources=[LocalSource("foo", str(tmp_path))],
             build_policy=BuildPolicy.BUILD_LOCAL,
         )
-        with pytest.raises(UnsupportedSdistError, match="backend exploded"):
+        error = build_backend.BuildBackendError("backend exploded")
+
+        with (
+            patch.object(
+                build_backend, "extract_metadata", autospec=True, side_effect=error
+            ),
+            pytest.raises(UnsupportedSdistError, match="backend exploded"),
+        ):
             provider.fetch_versions("foo")
 
-    def test_local_source_build_is_not_retargeted(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_local_source_build_is_not_retargeted(self, tmp_path: Path) -> None:
         """A ``--python`` retarget does not reach the build env.
 
         The backend runs in a venv made from the host interpreter, so
@@ -2741,21 +2513,7 @@ class TestLocalSources:
             dynamic = ["dependencies"]
             """,
         )
-        built = WheelMetadata(
-            name="foo",
-            version=V("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-        )
-        captured: dict[str, object] = {}
-
-        def fake_build(path: Path, **kwargs: object) -> WheelMetadata:
-            captured["path"] = path
-            captured.update(kwargs)
-            return built
-
-        monkeypatch.setattr("nab_project.build_backend.extract_metadata", fake_build)
+        built = WheelMetadata("foo", V("1.0"))
         coordinator = make_coordinator([], package="foo")
         provider = Provider(
             coordinator,
@@ -2763,18 +2521,24 @@ class TestLocalSources:
             local_sources=[LocalSource("foo", str(tmp_path))],
             build_policy=BuildPolicy.BUILD_LOCAL,
         )
-        assert len(provider.fetch_versions("foo")) == 1
-        assert captured == {
-            "path": tmp_path,
-            "config": coordinator.build_config,
-            "offline": False,
-            "transport_factory": None,
-        }
+
+        with patch.object(
+            build_backend, "extract_metadata", autospec=True, return_value=built
+        ) as extract:
+            versions = provider.fetch_versions("foo")
+
+        ((version, source),) = versions
+        assert version == V("1.0")
+        assert source.local_path == tmp_path
+        extract.assert_called_once_with(
+            tmp_path,
+            config=coordinator.build_config,
+            offline=False,
+            transport_factory=None,
+        )
 
     def test_local_source_build_refused_under_an_offline_coordinator(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        self, tmp_path: Path
     ) -> None:
         """The build env's own fetches obey ``--offline`` too."""
         self._write_local(
@@ -2791,10 +2555,6 @@ class TestLocalSources:
             """,
         )
 
-        def _boom(*_args: object, **_kwargs: object) -> object:
-            raise AssertionError("offline must not reach the network")
-
-        monkeypatch.setattr("nab_project.resolve.resolve_for_targets", _boom)
         coordinator = make_coordinator(
             [], package="foo", build_config=ResolveInputs(), offline=True
         )
@@ -2804,8 +2564,14 @@ class TestLocalSources:
             local_sources=[LocalSource("foo", str(tmp_path))],
             build_policy=BuildPolicy.BUILD_LOCAL,
         )
-        with pytest.raises(UnsupportedSdistError, match="offline mode"):
+
+        with (
+            patch("nab_project.resolve.resolve_for_targets", autospec=True) as resolve,
+            pytest.raises(UnsupportedSdistError, match="offline mode"),
+        ):
             provider.fetch_versions("foo")
+
+        resolve.assert_not_called()
 
     def test_priority_does_not_shadow_local_source_with_pypi_listing(
         self,
@@ -3080,6 +2846,7 @@ class TestLadderSdistAvailability:
         """
 
         class DropsTheSdist(Provider):
+            @override
             def filter_distributions(
                 self,
                 normalized: str,
@@ -3403,12 +3170,12 @@ class TestEffectiveBuildPolicy:
     ) -> None:
         """A scoped override passes the archive and offline state to the backend."""
         version = V("1.0")
-        archive_bytes = b"sdist-archive-bytes"
         coordinator = make_coordinator(
             [make_sdist("1.0")],
             sdist_pkg_info=PKG_INFO_DYNAMIC_DEPS,
             package="pkg",
-            sdist_archive=archive_bytes,
+            sdist_archive=_DYNAMIC_SDIST,
+            build_config=ResolveInputs(),
             offline=offline,
         )
         provider = Provider(
@@ -3421,37 +3188,28 @@ class TestEffectiveBuildPolicy:
             ),
         )
 
-        captured: dict[str, object] = {}
+        expected_offline = offline
 
-        def fake_extract(data: bytes, target: object) -> object:
-            captured["bytes"] = data
-            return target
+        # The build uses the host interpreter, so no target Python belongs here.
+        def build(
+            path: Path,
+            *,
+            config: ResolveInputs | None,
+            offline: bool,
+            transport_factory: Callable[[], AsyncHttpTransport] | None,
+        ) -> WheelMetadata:
+            assert (path / "pyproject.toml").read_bytes() == _DYNAMIC_PROJECT
+            assert config is coordinator.build_config
+            assert offline is expected_offline
+            assert transport_factory is None
+            return WheelMetadata(
+                "pkg", version, requires_dist=[Requirement("built-dep")]
+            )
 
-        built_meta = WheelMetadata(
-            name="pkg",
-            version=version,
-            requires_dist=[Requirement("built-dep")],
-            provides_extra=[],
-        )
-
-        def fake_build(_path: object, **kwargs: object) -> WheelMetadata:
-            captured["kwargs"] = kwargs
-            return built_meta
-
-        monkeypatch.setattr(project_remote_build, "extract_sdist_archive", fake_extract)
-        monkeypatch.setattr("nab_project.build_backend.extract_metadata", fake_build)
-
+        monkeypatch.setattr(build_backend, "extract_metadata", build)
         dependencies = provider.get_dependencies("pkg", version)
 
         assert set(dependencies) == {"built-dep"}
-        assert captured["bytes"] == archive_bytes
-        # The backend runs on the host interpreter, so the resolve
-        # target's Python must not reach the build env.
-        assert captured["kwargs"] == {
-            "config": coordinator.build_config,
-            "offline": offline,
-            "transport_factory": None,
-        }
 
 
 class TestStaticSdistMetadata:
@@ -3836,38 +3594,24 @@ class TestStaticSdistMetadata:
         with pytest.raises(MetadataError, match="extra 'foo' must be an array"):
             provider.get_dependencies("pkg", V("1.0"))
 
-    def test_build_remote_invokes_backend(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``BUILD_REMOTE`` fetches the sdist, extracts, and builds it."""
+    def test_build_remote_reads_the_extracted_project(self) -> None:
+        """The host reads the project extracted from the selected archive."""
+        project = b'[project]\nname="pkg"\nversion="1.0"\ndependencies=["dep-a>=1"]\n'
         coordinator = make_coordinator(
             [make_sdist("1.0")],
             sdist_pkg_info=PKG_INFO_DYNAMIC_DEPS,
-            sdist_archive=b"sdist-archive",
+            sdist_archive=build_zip([("pkg-1.0/pyproject.toml", project)]),
         )
-
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=None,
-            requires_dist=[Requirement("dep-a>=1")],
-            provides_extra=[],
-        )
-        monkeypatch.setattr(
-            project_remote_build, "extract_sdist_archive", lambda _data, target: target
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
-        )
-
         provider = Provider(
             coordinator,
             target=_PY312,
             dist_policy=DistPolicy.WHEEL_OR_SDIST,
             build_policy=BuildPolicy.BUILD_REMOTE,
         )
+
         deps = provider.get_dependencies("pkg", V("1.0"))
-        assert "dep-a" in deps
+
+        assert set(deps) == {"dep-a"}
         assert provider.stats.excluded_by_build_policy == 0
 
     def test_build_remote_archive_hash_mismatch_aborts_get_dependencies(
@@ -3941,52 +3685,41 @@ class TestStaticSdistMetadata:
         assert ("pkg", V("1.0")) not in provider.deps_cache
         assert not provider.has_invalid_metadata("pkg", V("1.0"))
 
-    def test_build_naive_upload_time_aborts_get_dependencies(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """A naive upload-time hit while building an sdist aborts, not skips."""
+    def test_build_naive_upload_time_aborts_get_dependencies(self) -> None:
+        """A timestamp without a timezone aborts the build and leaves no cached result."""
         coordinator = make_coordinator(
             [make_sdist("1.0")],
             sdist_pkg_info=PKG_INFO_DYNAMIC_DEPS,
-            sdist_archive=b"sdist-archive-bytes",
+            sdist_archive=_DYNAMIC_SDIST,
         )
-
-        def _naive_build(_path: object, **_kwargs: object) -> WheelMetadata:
-            raise InvalidUploadTimeError(
-                "setuptools 68.0.0 has a timezone-naive upload time"
-                " '2025-06-01T00:00:00'; the Simple API requires"
-                " timezone-aware (UTC) upload times"
-            )
-
-        monkeypatch.setattr(
-            project_remote_build, "extract_sdist_archive", lambda data, target: target
-        )
-        monkeypatch.setattr("nab_project.build_backend.extract_metadata", _naive_build)
-
         provider = Provider(
             coordinator,
             target=_PY312,
             dist_policy=DistPolicy.WHEEL_OR_SDIST,
             build_policy=BuildPolicy.BUILD_REMOTE,
         )
-        with pytest.raises(InvalidUploadTimeError, match="timezone-naive"):
+        error = InvalidUploadTimeError("timezone-naive upload time")
+
+        with (
+            patch.object(
+                build_backend, "extract_metadata", autospec=True, side_effect=error
+            ),
+            pytest.raises(InvalidUploadTimeError) as caught,
+        ):
             provider.get_dependencies("pkg", V("1.0"))
+
+        assert caught.value is error
         assert ("pkg", V("1.0")) not in provider.deps_cache
         assert not provider.has_invalid_metadata("pkg", V("1.0"))
 
     def test_look_ahead_skips_unsupported_sdist(self) -> None:
         """A dynamic sdist is rejected by look-ahead, not raised."""
-        wheels = [
-            make_wheel("1.0"),
-            make_sdist("2.0"),
-        ]
-        meta_v1 = (
-            "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\nRequires-Dist: dep-a\n"
-        )
         coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={"1.0": meta_v1, "2.0": None},
+            [make_wheel("1.0"), make_sdist("2.0")],
+            metadata_by_version={
+                "1.0": make_metadata("pkg", "1.0", "dep-a"),
+                "2.0": None,
+            },
             sdist_pkg_info_by_version={
                 "2.0": PKG_INFO_DYNAMIC_DEPS.replace("Version: 1.0", "Version: 2.0"),
             },
@@ -3999,18 +3732,23 @@ class TestStaticSdistMetadata:
             dist_policy=DistPolicy.WHEEL_OR_SDIST,
             root_requirements=root_reqs,
         )
+
         chosen = provider.choose_version("pkg", root_reqs["pkg"])
+
         assert chosen == V("1.0")
 
 
 class _CleanupErrorTemporaryDirectory:
     """Raise ``PermissionError`` unless cleanup errors are ignored."""
 
-    def __init__(self, *, prefix: str, ignore_cleanup_errors: bool = False) -> None:
-        self.name = f"/tmp/{prefix}in-use"
+    def __init__(
+        self, root: Path, *, prefix: str, ignore_cleanup_errors: bool = False
+    ) -> None:
+        self.name = str(root / f"{prefix}in-use")
         self._ignore_cleanup_errors = ignore_cleanup_errors
 
     def __enter__(self) -> str:
+        Path(self.name).mkdir()
         return self.name
 
     def __exit__(self, *_args: object) -> None:
@@ -4032,11 +3770,12 @@ class TestBuildRemoteFailureModes:
         with pytest.raises(UnsupportedSdistError, match=r"archive.*fetch.*failed"):
             self._build(coordinator)
 
-    @respx.mock
-    def test_archive_hash_checked_over_real_fetch(self) -> None:
+    def test_archive_hash_checked_over_real_fetch(
+        self, respx_mock: respx.MockRouter
+    ) -> None:
         """Reject a fetched archive that fails the hash from its listing."""
         sdist = make_sdist("1.0", hashes=(("sha256", "0" * 64),))
-        respx.get(sdist.url).mock(
+        respx_mock.get(sdist.url).mock(
             return_value=httpx.Response(200, content=b"tampered bytes")
         )
 
@@ -4068,105 +3807,80 @@ class TestBuildRemoteFailureModes:
         with pytest.raises(UnsupportedSdistError, match="could not be extracted"):
             self._build(coordinator)
 
-    def test_unwritable_temp_filesystem_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A temp directory nab cannot create raises ``UnsupportedSdistError``."""
-        coordinator = make_coordinator(sdist_archive=b"data")
+    def test_unwritable_temp_filesystem_raises(self) -> None:
+        coordinator = make_coordinator(sdist_archive=_DYNAMIC_SDIST)
+        error = OSError(errno.ENOSPC, "No space left on device")
 
-        real = project_remote_build.tempfile.TemporaryDirectory
-
-        def _no_space(*args: Any, **kwargs: Any) -> object:
-            if kwargs.get("prefix") == "nab-build-remote-":
-                raise OSError(28, "No space left on device")
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(
-            project_remote_build.tempfile, "TemporaryDirectory", _no_space
-        )
-
-        with pytest.raises(
-            UnsupportedSdistError,
-            match="could not create a temporary build directory",
+        with (
+            patch.object(
+                tempfile, "TemporaryDirectory", autospec=True, side_effect=error
+            ) as directory,
+            pytest.raises(
+                UnsupportedSdistError,
+                match="could not create a temporary build directory",
+            ) as caught,
         ):
             self._build(coordinator)
 
-    def test_build_backend_failure_raises(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from nab_project import build_backend
-
-        coordinator = make_coordinator(sdist_archive=b"data")
-
-        monkeypatch.setattr(
-            project_remote_build, "extract_sdist_archive", lambda _d, target: target
+        directory.assert_called_once_with(
+            prefix="nab-build-remote-", ignore_cleanup_errors=True
         )
+        assert caught.value.__cause__ is error
 
-        def _boom(*_a: object, **_k: object) -> None:
-            raise build_backend.BuildBackendError("backend explosion")
+    def test_build_backend_failure_raises(self) -> None:
+        coordinator = make_coordinator(sdist_archive=_DYNAMIC_SDIST)
+        error = build_backend.BuildBackendError("backend explosion")
 
-        monkeypatch.setattr("nab_project.build_backend.extract_metadata", _boom)
-        with pytest.raises(UnsupportedSdistError, match="backend explosion"):
+        with (
+            patch.object(
+                build_backend, "extract_metadata", autospec=True, side_effect=error
+            ),
+            pytest.raises(UnsupportedSdistError, match="backend explosion") as caught,
+        ):
             self._build(coordinator)
 
-    @requires_data_filter
-    def test_offline_coordinator_refuses_build(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """An offline run refuses the build instead of fetching build requirements."""
+        assert caught.value.__cause__ is error
 
-        def _no_network(*_args: object, **_kwargs: object) -> object:
-            raise AssertionError("offline must not reach the network")
-
-        monkeypatch.setattr("nab_project.resolve.resolve_for_targets", _no_network)
-
+    def test_offline_coordinator_refuses_build(self) -> None:
         coordinator = make_coordinator(
             build_config=ResolveInputs(),
-            sdist_archive=_DYNAMIC_SDIST_TARGZ,
+            sdist_archive=_DYNAMIC_SDIST,
             offline=True,
         )
 
-        with pytest.raises(UnsupportedSdistError, match="offline mode"):
+        with (
+            patch("nab_project.resolve.resolve_for_targets", autospec=True) as resolve,
+            pytest.raises(UnsupportedSdistError, match="offline mode"),
+        ):
             self._build(coordinator)
+
+        resolve.assert_not_called()
 
     @pytest.mark.parametrize("cancel", [False, True], ids=["success", "cancel"])
     def test_cleanup_error_does_not_replace_result_or_cancellation(
-        self, monkeypatch: pytest.MonkeyPatch, *, cancel: bool
+        self, tmp_path: Path, *, cancel: bool
     ) -> None:
-        built = WheelMetadata(
-            name="pkg",
-            version=V("1.0"),
-            requires_python=None,
-            requires_dist=[],
-            provides_extra=[],
-        )
-        coordinator = make_coordinator(sdist_archive=b"data")
-        monkeypatch.setattr(
-            project_remote_build, "extract_sdist_archive", lambda _d, target: target
-        )
-        monkeypatch.setattr(
-            "nab_project.build_backend.extract_metadata", lambda *_a, **_k: built
-        )
-        monkeypatch.setattr(
-            project_remote_build.tempfile,
-            "TemporaryDirectory",
-            _CleanupErrorTemporaryDirectory,
-        )
+        built = WheelMetadata("pkg", V("1.0"))
+        coordinator = make_coordinator(sdist_archive=_DYNAMIC_SDIST)
 
-        if cancel:
+        with (
+            patch.object(
+                tempfile,
+                "TemporaryDirectory",
+                partial(_CleanupErrorTemporaryDirectory, tmp_path),
+            ),
+            patch.object(
+                build_backend, "extract_metadata", autospec=True, return_value=built
+            ) as extract,
+        ):
+            if cancel:
+                extract.side_effect = KeyboardInterrupt
+                with pytest.raises(KeyboardInterrupt):
+                    self._build(coordinator)
+            else:
+                assert self._build(coordinator) is built
 
-            def interrupt_extraction(*args: object, **kwargs: object) -> NoReturn:
-                raise KeyboardInterrupt
-
-            monkeypatch.setattr(
-                "nab_project.build_backend.extract_metadata",
-                interrupt_extraction,
-            )
-
-            with pytest.raises(KeyboardInterrupt):
-                self._build(coordinator)
-        else:
-            assert self._build(coordinator) is built
+        extract.assert_called_once()
 
 
 class TestTagRefusedWheelPayload:
@@ -4286,22 +4000,6 @@ class TestTagRefusedWheelPayload:
         assert windows.metadata_hash == ("sha256", "01")
 
 
-def _sib_wheel(
-    tag: str, *, has_metadata: bool = True, local_path: Path | None = None
-) -> WheelFile:
-    """A pkg 1.0 wheel carrying an explicit tag, one url per filename."""
-    filename = f"pkg-1.0-{tag}.whl"
-    return WheelFile(
-        filename=filename,
-        url=f"https://example.com/{filename}",
-        version="1.0",
-        requires_python=None,
-        has_metadata=has_metadata,
-        upload_time=None,
-        local_path=local_path,
-    )
-
-
 def _sib_meta(*requires_dist: str, provides_extra: tuple[str, ...] = ()) -> str:
     """A METADATA blob for pkg 1.0 with the given Requires-Dist lines."""
     head = "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
@@ -4323,8 +4021,8 @@ class TestSiblingMetadataDivergence:
     _V = V("1.0")
 
     def test_rejected_newer_release_checks_the_prefetched_siblings(self) -> None:
-        first = _sib_wheel("py2.py3-none-any")
-        sibling = _sib_wheel("py3-none-any")
+        first = make_wheel(tag="py2.py3-none-any")
+        sibling = make_wheel(tag="py3-none-any")
         coordinator = make_coordinator(
             listings={
                 "pkg": [make_wheel("2", package="pkg"), first, sibling],
@@ -4356,8 +4054,10 @@ class TestSiblingMetadataDivergence:
             build_zip([("pkg-1.0.dist-info/METADATA", _sib_meta("alpha>=1").encode())])
         )
 
-        local = _sib_wheel("py3-none-any", has_metadata=False, local_path=wheel_path)
-        sibling = _sib_wheel("py2.py3-none-any", has_metadata=False)
+        local = make_wheel(
+            tag="py3-none-any", has_metadata=False, local_path=wheel_path
+        )
+        sibling = make_wheel(tag="py2.py3-none-any", has_metadata=False)
 
         coordinator = make_coordinator([local, sibling], package="pkg")
         # A sidecar-less wheel's resident text sits under the wheel's own url.
@@ -4371,53 +4071,23 @@ class TestSiblingMetadataDivergence:
         assert "alpha" in deps
         assert "beta" not in deps
 
-    def test_resolve_aborts_on_lone_divergent_version(self) -> None:
-        """A full resolve over a diverging version aborts, never silently fails.
+    @pytest.mark.parametrize("older_release", [False, True])
+    def test_sibling_divergence_aborts_before_any_downgrade(
+        self, *, older_release: bool
+    ) -> None:
+        records = [
+            (make_wheel(tag="py2.py3-none-any"), _sib_meta("alpha>=1")),
+            (make_wheel(tag="py3-none-any"), _sib_meta("beta>=1")),
+        ]
+        if older_release:
+            records.append((make_wheel("0.9"), make_metadata("pkg", "0.9")))
 
-        The divergence must not read as a MetadataError candidate drop: that
-        would turn the version into a soft "no versions available" rejection
-        rather than the loud crash the ambiguity demands.
-        """
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        coordinator = make_coordinator([wheel_a, wheel_b], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=wheel_b.metadata_url
-        )
-        with pytest.raises(SiblingMetadataDivergenceError):
-            resolve_with_coordinator(
-                coordinator,
-                [_LINUX311],
-                [Requirement("pkg")],
-                inputs=ResolveInputs(build_policy=BuildPolicy.NEVER),
+        coordinator = make_coordinator([wheel for wheel, _ in records], package="pkg")
+        for wheel, text in records:
+            coordinator.index.store_metadata(
+                "pkg", wheel.version, text, metadata_url=wheel.metadata_url
             )
 
-    def test_resolve_aborts_not_downgrades_past_divergent(self) -> None:
-        """A diverging version aborts rather than silently pinning a clean one."""
-        wheel_a = _sib_wheel("py2.py3-none-any")
-        wheel_b = _sib_wheel("py3-none-any")
-        clean = WheelFile(
-            filename="pkg-0.9-py3-none-any.whl",
-            url="https://example.com/pkg-0.9-py3-none-any.whl",
-            version="0.9",
-            requires_python=None,
-            has_metadata=True,
-            upload_time=None,
-            local_path=None,
-        )
-        coordinator = make_coordinator([wheel_a, wheel_b, clean], package="pkg")
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("alpha>=1"), metadata_url=wheel_a.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "1.0", _sib_meta("beta>=1"), metadata_url=wheel_b.metadata_url
-        )
-        coordinator.index.store_metadata(
-            "pkg", "0.9", _sib_meta(), metadata_url=clean.metadata_url
-        )
         with pytest.raises(SiblingMetadataDivergenceError):
             resolve_with_coordinator(
                 coordinator,
@@ -4427,23 +4097,13 @@ class TestSiblingMetadataDivergence:
             )
 
 
-# One Requires-Python spanning every interpreter a release built for, the
-# torch 1.4.0 shape: it admits every sibling wheel, so the Requires-Python
-# guard on the tie set never fires and the tags have to do the narrowing.
+# Every sibling admits the same Python versions, so only the tags distinguish them.
 _SPLIT_RP = ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*, !=3.3.*, !=3.4.*"
 
 
 def _split_wheel(tag: str) -> WheelFile:
     """A pkg 1.0 wheel for one interpreter, carrying the release's Requires-Python."""
-    filename = f"pkg-1.0-{tag}.whl"
-    return WheelFile(
-        filename=filename,
-        url=f"https://example.com/{filename}",
-        version="1.0",
-        requires_python=_SPLIT_RP,
-        has_metadata=True,
-        upload_time=None,
-    )
+    return make_wheel(tag=tag, requires_python=_SPLIT_RP)
 
 
 def _split_meta(*requires_dist: str) -> str:
