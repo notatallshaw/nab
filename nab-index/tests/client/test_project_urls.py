@@ -228,7 +228,7 @@ def test_cached_html_with_inherited_query_is_retired(
 ) -> None:
     body = _query_listing(_ARTIFACT + "?view=index", html=False)
     policy = CachePolicy(
-        fetched_at=time.time(), max_age=600, etag='"old"', page_url=_ARTIFACT
+        fetched_at=int(time.time()), max_age=600, etag='"old"', page_url=_ARTIFACT
     )
     with monkeypatch.context() as old:
         old.setattr(cache_module, "CACHE_VERSION_SIMPLE", "v3")
@@ -262,7 +262,7 @@ def test_cached_json_with_inherited_query_is_reparsed(tmp_path: Path) -> None:
         "foo-bar",
         _query_listing("?", html=False),
         CachePolicy(
-            fetched_at=time.time(),
+            fetched_at=int(time.time()),
             max_age=600,
             etag=None,
             page_url=_ARTIFACT + "?view=index",

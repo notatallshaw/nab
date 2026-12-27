@@ -31,6 +31,7 @@ from nab_index.simple.files import (
     with_requires_python,
 )
 from nab_index.simple.json_values import JsonValue
+from nab_index.simple.yanked import YankedListing, mark_yanked
 
 DIGEST = "a" * 64
 
@@ -526,18 +527,21 @@ def test_a_row_is_the_same_whether_or_not_the_record_was_read() -> None:
 def test_withdrawal_roundtrip_keeps_reason_and_deferred_integrity(
     reason: bool | str,
 ) -> None:
-    from nab_index.simple.yanked import YankedListing, mark_yanked
-
     wheel = _deferred_wheel({"sha256": DIGEST}, sidecar={"sha256": DIGEST})
-    files = [mark_yanked(wheel, reason=reason), mark_yanked(SDIST_BARE, reason=reason)]
-    restored = _roundtrip(files)
+
+    restored = _roundtrip(
+        [mark_yanked(wheel, reason=reason), mark_yanked(SDIST_BARE, reason=reason)]
+    )
+
     assert isinstance(restored, YankedListing)
     assert restored.withdrawn_versions == {"1.0", "2.0"}
     assert [file.yanked for file in restored] == [reason, reason]
-    assert restored[0].raw_hashes() == {"sha256": DIGEST}
-    assert isinstance(restored[0], WheelFile)
-    assert restored[0].raw_sidecar() == {"sha256": DIGEST}
-    assert restored[1].hashes == SDIST_BARE.hashes
+
+    decoded_wheel, decoded_sdist = restored
+    assert isinstance(decoded_wheel, WheelFile)
+    assert decoded_wheel.raw_hashes() == {"sha256": DIGEST}
+    assert decoded_wheel.raw_sidecar() == {"sha256": DIGEST}
+    assert decoded_sdist.hashes == SDIST_BARE.hashes
 
 
 @pytest.mark.parametrize(

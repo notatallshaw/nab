@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from pathlib import Path
@@ -21,6 +20,8 @@ from nab_index.simple.client import AsyncSimpleClient
 from nab_index.simple.files import WheelFile
 from nab_provider.provider import Provider
 from nab_provider.testing import make_coordinator
+
+pytestmark = pytest.mark.anyio
 
 _INDEX = "https://index.example/simple/"
 _PAGE_URL = f"{_INDEX}demo/"
@@ -46,7 +47,7 @@ def _page(base: str) -> str:
 @pytest.mark.parametrize("padding", [" ", "\t\n\f\r "])
 @pytest.mark.parametrize("cached", [False, True], ids=["direct", "cached"])
 @respx.mock
-def test_padded_base_urls_survive_client_reads(
+async def test_padded_base_urls_survive_client_reads(
     tmp_path: Path, padding: str, cached: bool
 ) -> None:
     listing = respx.get(_PAGE_URL).respond(
@@ -62,21 +63,20 @@ def test_padded_base_urls_survive_client_reads(
         else AsyncSimpleClient(transport, _INDEX)
     )
 
-    async def go() -> None:
-        async with client:
-            (wheel,) = (await client.get_listing("demo")).files
-            assert isinstance(wheel, WheelFile)
-            assert wheel.url == _WHEEL_URL
-            assert wheel.metadata_url == _METADATA_URL
+    async with client:
+        (wheel,) = (await client.get_listing("demo")).files
 
-        if cached:
-            for offline in (False, True):
-                async with CachedAsyncSimpleClient(
-                    HttpxAsyncTransport(), cache, _INDEX, offline=offline
-                ) as warm:
-                    assert (await warm.get_listing("demo")).files == [wheel]
+    assert isinstance(wheel, WheelFile)
+    assert wheel.url == _WHEEL_URL
+    assert wheel.metadata_url == _METADATA_URL
 
-    asyncio.run(go())
+    if cached:
+        for offline in (False, True):
+            async with CachedAsyncSimpleClient(
+                HttpxAsyncTransport(), cache, _INDEX, offline=offline
+            ) as warm:
+                assert (await warm.get_listing("demo")).files == [wheel]
+
     assert listing.call_count == 1
 
 
@@ -98,7 +98,7 @@ def test_first_base_trims_only_html_whitespace(first: str, expected: str) -> Non
 
 
 @respx.mock
-def test_provider_reads_dependencies_from_padded_base(tmp_path: Path) -> None:
+async def test_provider_reads_dependencies_from_padded_base(tmp_path: Path) -> None:
     respx.get(_PAGE_URL).respond(
         200,
         text=_page(" \t\n\f\r https://files.example \t\n\f\r "),
@@ -112,33 +112,31 @@ def test_provider_reads_dependencies_from_padded_base(tmp_path: Path) -> None:
 
     metadata = respx.route().mock(side_effect=serve_metadata)
 
-    async def go() -> None:
-        async with CachedAsyncSimpleClient(
-            HttpxAsyncTransport(), OnDiskCache(tmp_path, _INDEX), _INDEX
-        ) as client:
-            files = (await client.get_listing("demo")).files
-            (wheel,) = files
-            assert isinstance(wheel, WheelFile)
-            metadata_url = wheel.metadata_url
-            assert metadata_url is not None
-            text = await client.get_metadata_text("demo", "1.0", metadata_url)
+    async with CachedAsyncSimpleClient(
+        HttpxAsyncTransport(), OnDiskCache(tmp_path, _INDEX), _INDEX
+    ) as client:
+        files = (await client.get_listing("demo")).files
+        (wheel,) = files
+        assert isinstance(wheel, WheelFile)
+        metadata_url = wheel.metadata_url
+        assert metadata_url is not None
+        text = await client.get_metadata_text("demo", "1.0", metadata_url)
 
-        coordinator = make_coordinator(
-            files, package="demo", metadata_by_url={metadata_url: text}
-        )
-        dependencies = Provider(coordinator).get_dependencies("demo", Version("1.0"))
+    coordinator = make_coordinator(
+        files, package="demo", metadata_by_url={metadata_url: text}
+    )
+    dependencies = Provider(coordinator).get_dependencies("demo", Version("1.0"))
 
-        assert set(dependencies) == {"leaf"}
-        assert Version("2.0") in dependencies["leaf"]
-        assert Version("1.0") not in dependencies["leaf"]
+    assert set(dependencies) == {"leaf"}
+    assert Version("2.0") in dependencies["leaf"]
+    assert Version("1.0") not in dependencies["leaf"]
 
-    asyncio.run(go())
     assert metadata.call_count == 1
 
 
 @pytest.mark.parametrize("fresh", [False, True], ids=["stale", "fresh"])
 @respx.mock
-def test_cached_padded_base_rendering_is_retired(
+async def test_cached_padded_base_rendering_is_retired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh: bool
 ) -> None:
     obsolete_body = json.dumps(
@@ -159,7 +157,7 @@ def test_cached_padded_base_rendering_is_retired(
             "demo",
             obsolete_body,
             CachePolicy(
-                fetched_at=time.time() if fresh else 0,
+                fetched_at=int(time.time()) if fresh else 0,
                 max_age=3600 if fresh else 0,
                 etag='"unchanged"',
                 page_url=_PAGE_URL,
@@ -177,16 +175,15 @@ def test_cached_padded_base_rendering_is_retired(
 
     listing = respx.get(_PAGE_URL).mock(side_effect=serve)
 
-    async def go() -> None:
-        async with CachedAsyncSimpleClient(
-            HttpxAsyncTransport(), _InlinePolicyCache(tmp_path, _INDEX), _INDEX
-        ) as client:
-            (wheel,) = (await client.get_listing("demo")).files
-            assert isinstance(wheel, WheelFile)
-            assert wheel.url == _WHEEL_URL
-            assert wheel.metadata_url == _METADATA_URL
+    async with CachedAsyncSimpleClient(
+        HttpxAsyncTransport(), _InlinePolicyCache(tmp_path, _INDEX), _INDEX
+    ) as client:
+        (wheel,) = (await client.get_listing("demo")).files
 
-    asyncio.run(go())
+    assert isinstance(wheel, WheelFile)
+    assert wheel.url == _WHEEL_URL
+    assert wheel.metadata_url == _METADATA_URL
+
     assert listing.call_count == 1
     assert "if-none-match" not in listing.calls[0].request.headers
     old_listing = old_cache.get_simple("demo")

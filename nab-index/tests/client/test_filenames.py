@@ -24,6 +24,7 @@ from nab_index.simple._filenames import (
 from nab_index.simple._filenames import parse_sdist_filename as nab_parse_sdist_filename
 from nab_index.simple._filenames import parse_wheel_filename as nab_parse_wheel_filename
 from nab_index.simple._records import parse_files
+from nab_index.simple.json_values import JsonObject, JsonValue
 from nab_test_support import get_int_max_str_digits
 
 requires_int_limit = pytest.mark.skipif(
@@ -195,16 +196,17 @@ def test_rejects_oversized_sdist_version() -> None:
 @pytest.mark.parametrize(
     "suffix", ["py3-none-any.whl", "tar.gz", "zip"], ids=["wheel", "sdist", "zip"]
 )
-def test_oversized_version_is_skipped(
-    wheel_entry: dict[str, object], suffix: str
-) -> None:
+def test_oversized_version_is_skipped(wheel_entry: JsonObject, suffix: str) -> None:
     filename = (
         f"foo-{OVERSIZED}-{suffix}"
         if suffix.endswith(".whl")
         else f"foo-{OVERSIZED}.{suffix}"
     )
     index = "https://example.com/"
-    entries = [{"filename": filename, "url": f"{index}foo/{filename}"}, wheel_entry]
+    entries: list[JsonValue] = [
+        {"filename": filename, "url": f"{index}foo/{filename}"},
+        wheel_entry,
+    ]
     files = parse_files({"files": entries}, index, "foo")
 
     assert [file.filename for file in files] == [wheel_entry["filename"]]

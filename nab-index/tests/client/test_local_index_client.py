@@ -13,7 +13,7 @@ import zipfile
 import zlib
 from asyncio import run
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 from unittest.mock import Mock, patch
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -35,50 +35,48 @@ from nab_index.simple.local import (
 from nab_index.wheel.metadata import read_wheel_metadata
 
 if TYPE_CHECKING:
-    from typing import Any
+    from collections.abc import Callable
+    from typing import Concatenate
     from urllib.parse import ParseResult
 
 
+_PathArguments = ParamSpec("_PathArguments")
+_PathResult = TypeVar("_PathResult")
+
+
 def _fail_path_call(
-    monkeypatch: pytest.MonkeyPatch, method: str, target: Path, error: OSError
+    monkeypatch: pytest.MonkeyPatch,
+    method: Callable[Concatenate[Path, _PathArguments], _PathResult],
+    target: Path,
+    error: OSError | None = None,
 ) -> None:
-    """Make one ``Path`` call on ``target`` raise ``error``."""
-    original = getattr(Path, method)
+    """Fail a single path while leaving every other path's behavior intact."""
+    # File permissions alone cannot simulate a refusal on Windows or under root.
+    refusal = error or PermissionError(errno.EACCES, "Permission denied", str(target))
 
-    def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
+    def failing(
+        self: Path, /, *args: _PathArguments.args, **kwargs: _PathArguments.kwargs
+    ) -> _PathResult:
         if self == target:
-            raise error
-        return original(self, *args, **kwargs)
+            raise refusal
 
-    monkeypatch.setattr(Path, method, failing)
+        return method(self, *args, **kwargs)
 
-
-def _deny_access(monkeypatch: pytest.MonkeyPatch, method: str, target: Path) -> None:
-    """Make one ``Path`` call on ``target`` fail with EACCES.
-
-    A real chmod would not do: root ignores the mode bits and Windows has none.
-    """
-    denied = PermissionError(errno.EACCES, "Permission denied", str(target))
-    _fail_path_call(monkeypatch, method, target, denied)
+    monkeypatch.setattr(Path, method.__name__, failing)
 
 
-def _swallow_is_file_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give ``Path.is_file`` Python 3.14's error handling on every version.
+def _swallow_is_file_errors(
+    method: Callable[_PathArguments, bool],
+) -> Callable[_PathArguments, bool]:
+    """Apply Python 3.14's Path.is_file error handling on older interpreters."""
 
-    From 3.14 it answers False for any :class:`OSError`, so an entry the
-    process cannot stat reads as "not a file". The scan does not call it, so
-    the patch only bites if someone puts ``entry.is_file()`` back; that is what
-    keeps the tests below able to fail on an older interpreter.
-    """
-    original = Path.is_file
-
-    def is_file(self: Path, *args: Any, **kwargs: Any) -> bool:
+    def is_file(*args: _PathArguments.args, **kwargs: _PathArguments.kwargs) -> bool:
         try:
-            return original(self, *args, **kwargs)
+            return method(*args, **kwargs)
         except OSError:
             return False
 
-    monkeypatch.setattr(Path, "is_file", is_file)
+    return is_file
 
 
 def _write_wheel(
@@ -249,9 +247,9 @@ def _patch_wheel_member(
     eocd = raw.rfind(b"PK\x05\x06")
     central = struct.unpack_from("<I", raw, eocd + 16)[0]
     name_bytes = member.encode()
-    while central + 4 <= len(raw) and raw[central : central + 4] == b"PK\x01\x02":
+    while raw.startswith(b"PK\x01\x02", central):
         name_len, extra_len, comment_len = struct.unpack_from("<HHH", raw, central + 28)
-        if raw[central + 46 : central + 46 + name_len] == name_bytes:
+        if name_len == len(name_bytes) and raw.startswith(name_bytes, central + 46):
             if method is not None:
                 struct.pack_into("<H", raw, central + 10, method)
             if encrypt:
@@ -263,7 +261,10 @@ def _patch_wheel_member(
                 )
             break
         central += 46 + name_len + extra_len + comment_len
-    path.write_bytes(bytes(raw))
+    else:
+        pytest.fail(f"central directory entry missing for {member}")
+
+    path.write_bytes(raw)
 
 
 def _write_unsupported_compression_wheel(
@@ -725,10 +726,12 @@ class TestFlatWheelhouse:
         denied = tmp_path / "foo-2.0-py3-none-any.whl"
         denied.write_bytes(b"")
 
-        _swallow_is_file_errors(monkeypatch)
-        _deny_access(monkeypatch, "stat", denied)
+        # Replacing stat with is_file would silently skip the denied wheel.
+        monkeypatch.setattr(Path, "is_file", _swallow_is_file_errors(Path.is_file))
+        _fail_path_call(monkeypatch, Path.stat, denied)
 
         client = LocalIndexClient(tmp_path.as_uri())
+
         with pytest.raises(UnreadableLocalIndexError) as caught:
             run(client.get_listing("foo"))
 
@@ -743,7 +746,7 @@ class TestFlatWheelhouse:
         wheel.touch()
         other = tmp_path / "bar-1.0-py3-none-any.whl"
         other.touch()
-        _deny_access(monkeypatch, "stat", other)
+        _fail_path_call(monkeypatch, Path.stat, other)
 
         client = LocalIndexClient(tmp_path.as_uri())
         assert [file.filename for file in run(client.get_listing("foo")).files] == [
@@ -763,7 +766,7 @@ class TestFlatWheelhouse:
         cycle.write_bytes(b"")
 
         loop = OSError(errno.ELOOP, "Too many levels of symbolic links", str(cycle))
-        _fail_path_call(monkeypatch, "stat", cycle, loop)
+        _fail_path_call(monkeypatch, Path.stat, cycle, loop)
 
         client = LocalIndexClient(tmp_path.as_uri())
         assert [f.version for f in run(client.get_listing("foo")).files] == ["1.0"]
@@ -1476,10 +1479,12 @@ class TestPep503Directory:
         package_dir = self._make_index(
             tmp_path, '<a href="foo-1.0-py3-none-any.whl">foo-1.0</a>'
         )
-        _deny_access(monkeypatch, "read_text", package_dir / "index.html")
+        _fail_path_call(monkeypatch, Path.read_text, package_dir / "index.html")
         client = LocalIndexClient(tmp_path.as_uri())
+
         with pytest.raises(UnreadableLocalIndexError) as caught:
             run(client.get_listing("foo"))
+
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
         assert "Permission denied" in str(caught.value)
@@ -1492,10 +1497,12 @@ class TestPep503Directory:
         package_dir = self._make_index(
             tmp_path, '<a href="foo-1.0-py3-none-any.whl">foo-1.0</a>'
         )
-        _deny_access(monkeypatch, "stat", package_dir / "index.html")
+        _fail_path_call(monkeypatch, Path.stat, package_dir / "index.html")
         client = LocalIndexClient(tmp_path.as_uri())
+
         with pytest.raises(UnreadableLocalIndexError) as caught:
             run(client.get_listing("foo"))
+
         assert isinstance(caught.value, IndexAccessError)
         assert not isinstance(caught.value, OSError)
         assert "Permission denied" in str(caught.value)
@@ -1849,10 +1856,13 @@ class TestPep503Directory:
 class TestMetadataAndSdist:
     def test_get_metadata_text(self, tmp_path: Path) -> None:
         meta_path = tmp_path / "foo-1.0.metadata"
-        meta_path.write_text("Name: foo\nVersion: 1.0\n", encoding="utf-8")
+        metadata = "Name: foo\nVersion: 1.0\n"
+        meta_path.write_bytes(metadata.encode())
         client = LocalIndexClient(tmp_path.as_uri())
+
         text = run(client.get_metadata_text("foo", "1.0", meta_path.as_uri()))
-        assert text.startswith("Name: foo")
+
+        assert text == metadata
 
     def test_non_utf8_metadata_sidecar_raises_index_error(self, tmp_path: Path) -> None:
         # A non-UTF-8 sidecar must fail through the index-error path like the

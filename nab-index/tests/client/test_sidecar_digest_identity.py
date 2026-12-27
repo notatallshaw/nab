@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 import urllib3
 
+from nab_index._compat import override
 from nab_index.cache import NullCache, OnDiskCache
 from nab_index.errors import MetadataHashMismatchError
 from nab_index.http.urllib3 import _Urllib3Response
@@ -74,9 +75,11 @@ def _equal_text(value: str, alias: str) -> str:
     class EqualText(str):
         __slots__ = ()
 
+        @override
         def __eq__(self, _other: object) -> bool:
             return True
 
+        @override
         def __hash__(self) -> int:
             return hash(alias)
 
@@ -93,9 +96,11 @@ def _wrong_hash(kind: str) -> tuple[str, str]:
     class EqualTuple(tuple[str, str]):
         __slots__ = ()
 
+        @override
         def __eq__(self, _other: object) -> bool:
             return True
 
+        @override
         def __hash__(self) -> int:
             return hash(_SHA256)
 
