@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import os
 import subprocess
@@ -11,16 +10,19 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .workspaces import MEMBERS, WORKSPACES
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from .workspaces import Workspace
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKSPACE_FIELDS = 3
 PYTHON_VERSIONS = ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15")
 
 
@@ -83,56 +85,6 @@ def _benchmark_matrix(paths: list[str] | None) -> list[dict[str, str | bool]]:
     return runners
 
 
-def workspace_inputs(
-    noxfile: Path,
-) -> dict[str, tuple[list[str], list[str], list[str]]]:
-    """Read nox's install closures without importing nox or installing packages."""
-    module = ast.parse(noxfile.read_text(encoding="utf-8"), filename=str(noxfile))
-    for node in module.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "WORKSPACES"
-            for target in node.targets
-        ):
-            return _workspace_mapping(ast.literal_eval(node.value))
-    msg = "noxfile.py defines no WORKSPACES"
-    raise ValueError(msg)
-
-
-def _string_list(value: object) -> list[str]:
-    """Validate one list read from the nox workspace table."""
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        msg = "workspace inputs must be lists of strings"
-        raise ValueError(msg)
-    return [item for item in value if isinstance(item, str)]
-
-
-def _workspace_mapping(
-    value: object,
-) -> dict[str, tuple[list[str], list[str], list[str]]]:
-    """Validate the literal table before passing its arguments to CI."""
-    if not isinstance(value, dict) or not value:
-        msg = "WORKSPACES must be a nonempty mapping"
-        raise ValueError(msg)
-    workspaces: dict[str, tuple[list[str], list[str], list[str]]] = {}
-    for name, inputs in value.items():
-        if (
-            not isinstance(name, str)
-            or not isinstance(inputs, tuple)
-            or len(inputs) != WORKSPACE_FIELDS
-        ):
-            msg = "each workspace must name install, test and coverage lists"
-            raise ValueError(msg)
-
-        packages, paths, coverage = inputs
-        workspaces[name] = (
-            _string_list(packages),
-            _string_list(paths),
-            _string_list(coverage),
-        )
-
-    return workspaces
-
-
 def _selection_root(path: str) -> str | None:
     """Shared pytest fixtures can affect a run for any package."""
     if path.startswith("nab-project/test-support/") and path.endswith(".py"):
@@ -146,23 +98,25 @@ def _selection_root(path: str) -> str | None:
 
 def select_workspaces(
     paths: Iterable[str],
-    workspaces: dict[str, tuple[list[str], list[str], list[str]]],
+    workspaces: Mapping[str, Workspace],
 ) -> list[str]:
     """Select consumers of changed packages; unclassified paths select all."""
     selected: set[str] = set()
     members = {
-        package for packages, _, _ in workspaces.values() for package in packages
+        package for workspace in workspaces.values() for package in workspace.packages
     }
     members.discard(".")
+
     for path in paths:
         package = _selection_root(path)
+
         # Test modules run in the sessions that collect them. Shared fixtures
         # and package code still select every downstream consumer.
         if Path(path).name.startswith("test_") and path.endswith(".py"):
             owners = {
                 name
-                for name, (_, suites, _) in workspaces.items()
-                if any(path.startswith(f"{suite}/") for suite in suites)
+                for name, workspace in workspaces.items()
+                if any(path.startswith(f"{suite}/") for suite in workspace.suites)
             }
             if owners:
                 selected.update(owners)
@@ -170,22 +124,22 @@ def select_workspaces(
 
         if package in members:
             selected.update(
-                workspace
-                for workspace, (packages, _, _) in workspaces.items()
-                if package in packages
+                name
+                for name, workspace in workspaces.items()
+                if package in workspace.packages
             )
         elif package in {"src", "docs"}:
             # Project tests scan CLI source and execute the tutorial example.
             selected.update(
-                workspace
-                for workspace, (packages, _, _) in workspaces.items()
-                if "nab-project" in packages or "." in packages
+                name
+                for name, workspace in workspaces.items()
+                if "nab-project" in workspace.packages or "." in workspace.packages
             )
         elif package == "tests" or path == "README.md":
             selected.update(
-                workspace
-                for workspace, (packages, _, _) in workspaces.items()
-                if "." in packages
+                name
+                for name, workspace in workspaces.items()
+                if "." in workspace.packages
             )
         else:
             return list(workspaces)
@@ -210,11 +164,11 @@ def changed_paths(root: Path, base: str, head: str) -> list[str]:
 
 def selection_outputs(
     selected: list[str],
-    workspaces: dict[str, tuple[list[str], list[str], list[str]]],
+    workspaces: Mapping[str, Workspace],
 ) -> dict[str, str]:
     """Build arguments for nox and pytest, and the resolver-only job condition."""
     paths = dict.fromkeys(
-        path for workspace in selected for path in workspaces[workspace][1]
+        path for workspace in selected for path in workspaces[workspace].suites
     )
     return {
         "workspaces": " ".join(selected),
@@ -250,16 +204,7 @@ def _auxiliary_outputs(paths: list[str] | None) -> dict[str, str]:
             "tasks/verify_published.py",
         }:
             selected.add("dists")
-        elif package in {
-            "nab-resolver",
-            "nab-markersets",
-            "nab-candidates",
-            "nab-provider",
-            "nab-index",
-            "nab-project",
-            "src",
-            "tests",
-        }:
+        elif package in MEMBERS or package in {"src", "tests"}:
             if not (Path(path).name.startswith("test_") and path.endswith(".py")):
                 selected.update({"benchmarks", "dists"})
             if package == "nab-markersets":
@@ -282,7 +227,7 @@ def packaging_wheel(lock: Path) -> str:
 
 def job_outputs(
     selected: list[str],
-    workspaces: dict[str, tuple[list[str], list[str], list[str]]],
+    workspaces: Mapping[str, Workspace],
     paths: list[str] | None,
 ) -> dict[str, str]:
     """Permit only the skips justified by the same job-selection outputs."""
@@ -332,17 +277,16 @@ def main(argv: Sequence[str] | None = None, *, root: Path = REPO_ROOT) -> None:
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    workspaces = workspace_inputs(root / "noxfile.py")
-    selected = list(workspaces)
+    selected = list(WORKSPACES)
     paths = None
     if args.base:
         try:
             paths = changed_paths(root, args.base, args.head)
-            selected = select_workspaces(paths, workspaces)
+            selected = select_workspaces(paths, WORKSPACES)
         except subprocess.CalledProcessError:
             print("Git comparison failed; selecting every workspace.")
 
-    outputs = job_outputs(selected, workspaces, paths)
+    outputs = job_outputs(selected, WORKSPACES, paths)
     with args.output.open("a", encoding="utf-8") as output:
         for name, value in outputs.items():
             print(f"{name}={value}")
