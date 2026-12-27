@@ -13,6 +13,7 @@ from nab.config.ladder import (
     Origin,
     SourceKind,
 )
+from nab.config.lock_plans import LockPlan
 from nab.config.model import (
     NabProjectConfig,
     _option_label,
@@ -544,6 +545,45 @@ class TestUploadedPriorTo:
         anchor = datetime(2024, 1, 5, tzinfo=timezone.utc)
         config = read_pyproject_config(path, anchor=anchor)
         assert config.uploaded_prior_to == datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    def test_prepared_plan_duration_uses_each_project_anchor(
+        self, tmp_path: Path
+    ) -> None:
+        path = write_pyproject(tmp_path, '[tool.nab]\nuploaded-prior-to = "P1D"\n')
+        plan = LockPlan.read(
+            "docs", {"docs": {"settings": {"uploaded-prior-to": "P4D"}}}
+        )
+        settings = plan.settings_layer(path)
+        anchor = datetime(2024, 1, 5, tzinfo=timezone.utc)
+
+        original = read_pyproject_config(path, anchor=anchor, plan_settings=settings)
+        later = read_pyproject_config(
+            path, anchor=anchor + timedelta(days=1), plan_settings=settings
+        )
+        overridden = read_pyproject_config(
+            path,
+            anchor=anchor,
+            plan_settings=settings,
+            cli_overrides={"uploaded-prior-to": "P2D"},
+        )
+
+        assert original.uploaded_prior_to == anchor - timedelta(days=4)
+        assert later.uploaded_prior_to == anchor - timedelta(days=3)
+        assert overridden.uploaded_prior_to == anchor - timedelta(days=2)
+        assert settings.values["uploaded-prior-to"] == "P4D"
+
+    def test_prepared_plan_duration_cannot_precede_year_one(
+        self, tmp_path: Path
+    ) -> None:
+        path = write_pyproject(tmp_path, "")
+        plan = LockPlan.read(
+            "docs", {"docs": {"settings": {"uploaded-prior-to": "P1D"}}}
+        )
+        settings = plan.settings_layer(path)
+        anchor = datetime(1, 1, 1, tzinfo=timezone.utc)
+
+        with pytest.raises(SourceConfigError, match="duration is too large"):
+            read_pyproject_config(path, anchor=anchor, plan_settings=settings)
 
     def test_duration_zero_days(self, tmp_path: Path) -> None:
         path = write_pyproject(tmp_path, '[tool.nab]\nuploaded-prior-to = "P0D"\n')
