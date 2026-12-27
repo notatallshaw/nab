@@ -418,7 +418,7 @@ exclude = [
 "nab-project/test-support/nab_test_support/tests/conftest.py" = ["S101"]
 
 # These doubles implement async interfaces without suspending.
-"nab-index/tests/transports/test_{async_transports,certificate_retries,httpx2_transport}.py" = ["RUF029"]
+"nab-index/tests/transports/conftest.py" = ["RUF029"]
 "nab-project/tests/retrieval/{test_download,test_fetch}.py" = ["RUF029"]
 "nab-project/tests/{builds/test_build_runner,resolution/test_resolve}.py" = ["RUF029"]
 "nab-resolver/tests/search/test_async.py" = ["RUF029"]
