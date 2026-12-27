@@ -15,12 +15,9 @@ import re
 import shutil
 import subprocess
 from collections.abc import Iterable
-from pathlib import Path
-from typing import Any
 
 import noxfile
 import pytest
-import tomli
 from nox.command import CommandFailed
 from packaging.pylock import Pylock
 from packaging.requirements import Requirement
@@ -28,11 +25,12 @@ from tasks import build_dists, release
 from tasks.ci.workspaces import WORKSPACES
 
 from nab import output
+from nab_project.toml_io import load_path
+from nab_test_support.lockfiles import nab_settings, strings, table, tables
 
-from . import REPO_ROOT
+from . import REPO_ROOT, hatch_environments
 
 PYPROJECT = REPO_ROOT / "pyproject.toml"
-HATCH_TOML = REPO_ROOT / "hatch.toml"
 DEPENDABOT = REPO_ROOT / ".github" / "dependabot.yml"
 TEST_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
@@ -51,7 +49,7 @@ PACKAGING_REQUIREMENTS = {
 PACKAGES = build_dists.PACKAGES
 
 # Import name -> distribution name, for the lists that name one or the other.
-MODULES = {name.replace("-", "_"): name for name in PACKAGES}
+MODULES: dict[str, str] = {name.replace("-", "_"): name for name in PACKAGES}
 
 # The directory each released distribution builds from, and the reverse map.
 RELEASED_DIRS = {name: build_dists.source_dir(name) for name in PACKAGES}
@@ -74,9 +72,10 @@ _EDITABLE_INSTALL = re.compile(
 _PUBLISHED_DIR = re.compile(r"^\s*packages-dir: dist/(\S+)$", re.MULTILINE)
 
 
-def _toml(path: Path) -> dict[str, Any]:
-    """One TOML file, parsed."""
-    return tomli.loads(path.read_text(encoding="utf-8"))
+def _dependencies(name: str) -> list[str]:
+    """Read the declared dependency strings before parsing their specifiers."""
+    project = table(load_path(RELEASED_DIRS[name] / "pyproject.toml"), "project")
+    return strings(project, "dependencies") if "dependencies" in project else []
 
 
 def _imports_packaging(name: str) -> bool:
@@ -96,8 +95,7 @@ def _imports_packaging(name: str) -> bool:
 
 def _packaging_requirement(name: str) -> str | None:
     """The mandatory ``packaging`` requirement, if declared."""
-    manifest = _toml(RELEASED_DIRS[name] / "pyproject.toml")["project"]
-    for text in manifest.get("dependencies", []):
+    for text in _dependencies(name):
         if Requirement(text).name == "packaging":
             return text
     return None
@@ -183,7 +181,7 @@ def test_type_session_selects_its_own_checker_group(checker: str) -> None:
     assert session.calls[1] == ("install", "--group", f"pylock.dev.toml:{checker}")
     assert session.calls[-1][0] == checker
 
-    lock = Pylock.from_dict(_toml(REPO_ROOT / "pylock.dev.toml"))
+    lock = Pylock.from_dict(load_path(REPO_ROOT / "pylock.dev.toml"))
     checker_names = {"mypy", "pyright", "ty", "pyrefly", "zuban"}
     selected = {
         str(package.name) for package, _ in lock.select(dependency_groups=[checker])
@@ -198,8 +196,7 @@ def _distributions(editables: Iterable[str]) -> set[str]:
 
 def _requires(name: str) -> set[str]:
     """The released distributions ``name`` declares a dependency on."""
-    manifest = _toml(RELEASED_DIRS[name] / "pyproject.toml")["project"]
-    declared = {Requirement(text).name for text in manifest.get("dependencies", [])}
+    declared = {Requirement(text).name for text in _dependencies(name)}
     return declared & set(PACKAGES)
 
 
@@ -257,8 +254,8 @@ def test_hatch_envs_install_every_released_package() -> None:
     Detached and skip-install envs install nothing, so they are left out.
     """
     declared = {
-        name: sorted(env.get("workspace", {}).get("members", []))
-        for name, env in _toml(HATCH_TOML)["envs"].items()
+        name: sorted(strings(table(env, "workspace"), "members"))
+        for name, env in hatch_environments().items()
         if not env.get("detached") and not env.get("skip-install")
     }
 
@@ -384,7 +381,8 @@ def test_ci_passes_selected_paths_to_properties() -> None:
 
 def test_coverage_measures_every_released_package() -> None:
     """source_pkgs decides what coverage measures at all."""
-    measured = _toml(PYPROJECT)["tool"]["coverage"]["run"]["source_pkgs"]
+    run = table(load_path(PYPROJECT), "tool", "coverage", "run")
+    measured = strings(run, "source_pkgs")
 
     assert set(measured) == set(MODULES)
 
@@ -400,13 +398,14 @@ def test_coverage_paths_remap_every_released_package() -> None:
         for module, name in MODULES.items()
     }
 
-    assert _toml(PYPROJECT)["tool"]["coverage"]["paths"] == expected
+    assert table(load_path(PYPROJECT), "tool", "coverage", "paths") == expected
 
 
 def test_test_paths_cover_every_released_package() -> None:
     """pytest and nox collect every distribution's own suite."""
     expected = {_repo_relative(name, "tests") for name in PACKAGES}
-    testpaths = _toml(PYPROJECT)["tool"]["pytest"]["ini_options"]["testpaths"]
+    ini = table(load_path(PYPROJECT), "tool", "pytest", "ini_options")
+    testpaths = strings(ini, "testpaths")
     collected = {path for workspace in WORKSPACES.values() for path in workspace.suites}
 
     assert set(testpaths) == expected
@@ -450,15 +449,15 @@ def test_lock_config_covers_every_released_package() -> None:
     A member missing from the workspace table locks against the published copy
     instead of the source tree.
     """
-    config = _toml(PYPROJECT)["tool"]["nab"]
+    config = nab_settings(load_path(PYPROJECT))
     exempt = {
         name
-        for rule in config["package-rules"]
+        for rule in tables(config, "package-rules")
         if rule.get("uploaded-prior-to") is False
-        for name in rule["match"]
+        for name in strings(rule, "match")
     }
 
-    assert sorted(config["workspace"]["members"]) == MEMBERS
+    assert sorted(strings(table(config, "workspace"), "members")) == MEMBERS
     assert exempt == set(PACKAGES)
 
 
@@ -511,9 +510,7 @@ def test_version_and_classifier_checks_read_every_manifest() -> None:
 
 
 def test_standalone_candidate_wheel_depends_on_the_solver_and_packaging() -> None:
-    dependencies = _toml(RELEASED_DIRS["nab-candidates"] / "pyproject.toml")["project"][
-        "dependencies"
-    ]
+    dependencies = _dependencies("nab-candidates")
 
     assert {Requirement(item).name for item in dependencies} == {
         "nab-resolver",
