@@ -13,12 +13,14 @@ from nab.config.discovery import (
 from nab.config.errors import CliTableError, SourceConfigError
 from nab.config.ladder import (
     BY_KEY,
+    Settings,
     SourceKind,
     build_cli_layer,
     pyproject_registry_keys,
     resolve_config,
 )
 from nab.config.model import read_pyproject_config
+from nab.config.registry import MATRIX
 from nab.config.subflags import (
     CliTable,
     build_cli_tables,
@@ -464,13 +466,14 @@ class TestTheFoldOnTheLadder:
         self._both_project_files(tmp_path, self._MATRIX)
         layers = discover_layers(SourceRoots(project_dir=tmp_path))
 
-        ev = resolve_config(
+        effective = resolve_config(
             layers[::-1],
             read_env_layer({}),
             build_cli_layer(
                 {"matrix": matrix_table(project_matrix_python_order="desc")}
             ),
-        )["matrix"]
+        )
+        ev = Settings(effective)[MATRIX]
 
         assert ev.origin.kind is SourceKind.CLI
         assert [origin.kind for origin, _ in ev.stack] == [
@@ -478,6 +481,7 @@ class TestTheFoldOnTheLadder:
             SourceKind.PROJECT_TOML,
             SourceKind.CLI,
         ]
+        assert ev.value is not None
         assert ev.value.python_order == "desc"
         assert ev.value.python == ">=3.11,<3.14"
         assert [p.platform_id for p in ev.value.platforms] == [

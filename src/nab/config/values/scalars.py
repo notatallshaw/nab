@@ -17,7 +17,7 @@ __lazy_modules__ = (
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, get_args
 
 import tomli
 from packaging.specifiers import SpecifierSet
@@ -33,10 +33,13 @@ from nab_provider.policy import (
     ResolveMode,
 )
 
+from ...flagtypes import HttpBackend, LockFormat
 from ..errors import SourceConfigError
 
 if TYPE_CHECKING:
     import enum
+
+    from typing_extensions import TypeIs
 
 
 DURATION_PATTERN = re.compile(r"^P(\d+)D$")
@@ -219,20 +222,21 @@ def parse_path(value: object, where: str) -> Path:
     return Path(value)
 
 
-HTTP_BACKENDS = ("urllib3", "httpx", "httpx2")
+HTTP_BACKENDS = get_args(HttpBackend)
 
 
-def parse_http_backend(value: object, where: str) -> str:
-    """Return the ``http-backend`` row's backend name."""
-    if not isinstance(value, str):
-        msg = f"{where} must be a string, got {type(value).__name__}"
-        raise SourceConfigError(msg)
+def _is_http_backend(name: str) -> TypeIs[HttpBackend]:
+    return name in HTTP_BACKENDS
 
-    lowered = value.strip()
-    if lowered not in HTTP_BACKENDS:
-        msg = f"{where} must be one of {list(HTTP_BACKENDS)!r}, got {value!r}"
-        raise SourceConfigError(msg)
-    return lowered
+
+def parse_http_backend(value: object, where: str) -> HttpBackend:
+    """Read the configured HTTP transport, ignoring surrounding whitespace."""
+    backend = require_string(where, value).strip()
+    if _is_http_backend(backend):
+        return backend
+
+    msg = f"{where} must be one of {list(HTTP_BACKENDS)!r}, got {value!r}"
+    raise SourceConfigError(msg)
 
 
 def parse_lock_policy(value: object, where: str) -> LockPolicy:
@@ -263,20 +267,20 @@ def parse_run_selection(value: object, where: str) -> tuple[str, ...]:
     return parse_string_list(value, where)
 
 
-def parse_lock_format(value: object, where: str) -> str:
+_LOCK_FORMATS = get_args(LockFormat)
+
+
+def _is_lock_format(value: object) -> TypeIs[LockFormat]:
+    return isinstance(value, str) and value in _LOCK_FORMATS
+
+
+def parse_lock_format(value: object, where: str) -> LockFormat:
     """Read the output format selected for lock generation."""
-    formats = (
-        "pylock",
-        "pdm",
-        "poetry",
-        "uv",
-        "requirements",
-        "requirements-without-hashes",
-    )
-    if not isinstance(value, str) or value not in formats:
-        msg = f"{where} must be one of {formats!r}, got {value!r}"
-        raise SourceConfigError(msg)
-    return value
+    if _is_lock_format(value):
+        return value
+
+    msg = f"{where} must be one of {_LOCK_FORMATS!r}, got {value!r}"
+    raise SourceConfigError(msg)
 
 
 def parse_positive_int(value: object, where: str) -> int:

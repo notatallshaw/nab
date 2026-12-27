@@ -754,9 +754,7 @@ include = [
     "nab-project/src/**",
     "nab-provider/src/**",
     "nab-resolver/src/**",
-    "src/nab/_cli/**",
-    "src/nab/cli.py",
-    "src/nab/env.py",
+    "src/**",
 ]
 
 [tool.ty.overrides.rules]
@@ -800,9 +798,7 @@ enable_error_code = [
 
 [[tool.mypy.overrides]]
 module = [
-    "nab._cli.*",
-    "nab.cli",
-    "nab.env",
+    "nab.*",
     "nab_candidates.*",
     "nab_index.*",
     "nab_markersets.*",
@@ -817,7 +813,6 @@ disallow_any_explicit = true
 # A caught resolution error can carry a proof from any provider.
 # Rows retain each setting's paired parser and renderer in a common table.
 module = [
-    "nab._cli.definition.model",
     "nab._cli.definition.rows",
     "nab_index.http.urllib3",
     "nab_resolver.errors",

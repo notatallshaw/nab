@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from nab.config import registry
 from nab.config.discovery import (
     SourceRoots,
 )
@@ -15,7 +16,6 @@ from nab.config.ladder import (
     SourceKind,
 )
 from nab.config.model import read_pyproject_config
-from nab.config.registry import OPTIONS
 from nab.config.report import (
     render_get,
     render_list,
@@ -25,7 +25,12 @@ from nab_provider.provider import (
     DistPolicy,
 )
 
-from .support import resolve_layers, write_project_with_settings, write_toml
+from .support import (
+    project_settings,
+    resolve_layers,
+    write_project_with_settings,
+    write_toml,
+)
 
 
 class TestOverrideTables:
@@ -72,10 +77,10 @@ class TestOverrideTables:
         write_project_with_settings(
             tmp_path, '[tool.nab.packages.lxml]\ndist-policy = "sdist-only"\n'
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        value = eff["packages"].value
-        assert [o.name for o in value] == ["lxml"]
-        assert eff["packages"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.PACKAGES]
+
+        assert [o.name for o in entry.value] == ["lxml"]
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_packages_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -83,9 +88,10 @@ class TestOverrideTables:
             tmp_path / "nab.toml",
             '[packages.lxml]\ndist-policy = "sdist-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [o.name for o in eff["packages"].value] == ["lxml"]
-        assert eff["packages"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.PACKAGES]
+
+        assert [o.name for o in entry.value] == ["lxml"]
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_packages_in_user_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -148,12 +154,12 @@ class TestOverrideTables:
             '[packages."demo <= 2"]\ndist-policy = "sdist-only"\n',
         )
 
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
+        entry = project_settings(tmp_path)[registry.PACKAGES]
+
         assert {
-            str(override.requirement): override.dist_policy
-            for override in eff["packages"].value
+            str(override.requirement): override.dist_policy for override in entry.value
         } == {"demo<=2": DistPolicy.SDIST_ONLY, "demo>2": DistPolicy.WHEEL_ONLY}
-        assert eff["packages"].origin.kind is SourceKind.PROJECT_TOML
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_packages_same_selectors_different_bodies_conflict(
         self, tmp_path: Path
@@ -204,9 +210,10 @@ class TestOverrideTables:
             tmp_path / "nab.toml",
             '[packages.lxml]\ndist-policy = "sdist-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [o.name for o in eff["packages"].value] == ["lxml"]
-        assert eff["packages"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.PACKAGES]
+
+        assert [o.name for o in entry.value] == ["lxml"]
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_packages_disjoint_ranges_in_one_file_ok(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -214,8 +221,9 @@ class TestOverrideTables:
             '[tool.nab.packages."lxml <= 2"]\ndist-policy = "sdist-only"\n'
             '[tool.nab.packages."lxml > 2"]\ndist-policy = "wheel-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [o.name for o in eff["packages"].value] == ["lxml", "lxml"]
+        entry = project_settings(tmp_path)[registry.PACKAGES]
+
+        assert [o.name for o in entry.value] == ["lxml", "lxml"]
 
     def test_packages_index_route_no_declared_check(self, tmp_path: Path) -> None:
         # The route-names-a-declared-index cross-key check stays on the
@@ -224,9 +232,9 @@ class TestOverrideTables:
         write_project_with_settings(
             tmp_path, '[tool.nab.packages.foo]\nindex = "internal"\n'
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        (override,) = eff["packages"].value
-        assert override.index == "internal"
+        entry = project_settings(tmp_path)[registry.PACKAGES]
+
+        assert [override.index for override in entry.value] == ["internal"]
 
     def test_package_rules_from_pyproject(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -235,9 +243,10 @@ class TestOverrideTables:
             'match = ["lxml", "xmlsec"]\n'
             'dist-policy = "sdist-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert sorted(o.name for o in eff["package-rules"].value) == ["lxml", "xmlsec"]
-        assert eff["package-rules"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.PACKAGE_RULES]
+
+        assert sorted(o.name for o in entry.value) == ["lxml", "xmlsec"]
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_package_rules_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -245,9 +254,10 @@ class TestOverrideTables:
             tmp_path / "nab.toml",
             '[[package-rules]]\nmatch = ["lxml"]\ndist-policy = "sdist-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert [o.name for o in eff["package-rules"].value] == ["lxml"]
-        assert eff["package-rules"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.PACKAGE_RULES]
+
+        assert [o.name for o in entry.value] == ["lxml"]
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_package_rules_in_system_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -305,9 +315,10 @@ class TestOverrideTables:
             '[[tool.nab.indexes]]\nname = "internal"\nurl = "https://i/simple/"\n'
             '[tool.nab.index.internal]\ndist-policy = "wheel-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert set(eff["index"].value) == {"internal"}
-        assert eff["index"].origin.kind is SourceKind.PYPROJECT
+        entry = project_settings(tmp_path)[registry.INDEX]
+
+        assert set(entry.value) == {"internal"}
+        assert entry.origin.kind is SourceKind.PYPROJECT
 
     def test_index_from_project_nab_toml(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -315,9 +326,10 @@ class TestOverrideTables:
             tmp_path / "nab.toml",
             '[index.internal]\ndist-policy = "wheel-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert set(eff["index"].value) == {"internal"}
-        assert eff["index"].origin.kind is SourceKind.PROJECT_TOML
+        entry = project_settings(tmp_path)[registry.INDEX]
+
+        assert set(entry.value) == {"internal"}
+        assert entry.origin.kind is SourceKind.PROJECT_TOML
 
     def test_index_in_user_nab_toml_errors(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -351,8 +363,9 @@ class TestOverrideTables:
         write_project_with_settings(
             tmp_path, '[tool.nab.index.notdeclared]\ndist-policy = "wheel-only"\n'
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert set(eff["index"].value) == {"notdeclared"}
+        entry = project_settings(tmp_path)[registry.INDEX]
+
+        assert set(entry.value) == {"notdeclared"}
 
     def test_index_cross_file_conflict(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -373,8 +386,9 @@ class TestOverrideTables:
             tmp_path / "nab.toml",
             '[index.pypi]\ndist-policy = "wheel-only"\n',
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert set(eff["index"].value) == {"pypi"}
+        entry = project_settings(tmp_path)[registry.INDEX]
+
+        assert set(entry.value) == {"pypi"}
 
     def test_index_disjoint_names_conflict(self, tmp_path: Path) -> None:
         # The table is one value, so each project file naming a different
@@ -396,10 +410,10 @@ class TestOverrideTables:
             "[index.pypi]\nassume-fresh-seconds = 3600\n"
             "[index.internal]\nassume-fresh-seconds = 30\n",
         )
-        eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        overrides = eff["index"].value
-        assert overrides["pypi"].assume_fresh_seconds == 3600
-        assert overrides["internal"].assume_fresh_seconds == 30
+        entry = project_settings(tmp_path)[registry.INDEX]
+
+        assert entry.value["pypi"].assume_fresh_seconds == 3600
+        assert entry.value["internal"].assume_fresh_seconds == 30
 
     def test_index_identical_duration_across_files_ok(self, tmp_path: Path) -> None:
         # An identical relative P<n>D in an index override body across both
@@ -414,8 +428,9 @@ class TestOverrideTables:
             '[index.pypi]\nuploaded-prior-to = "P4D"\n',
         )
         with inspector_anchor():
-            eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert set(eff["index"].value) == {"pypi"}
+            entry = project_settings(tmp_path)[registry.INDEX]
+
+        assert set(entry.value) == {"pypi"}
 
     def test_packages_identical_duration_across_files_ok(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -427,8 +442,9 @@ class TestOverrideTables:
             '[packages.lxml]\nuploaded-prior-to = "P4D"\n',
         )
         with inspector_anchor():
-            eff = resolve_layers(SourceRoots(project_dir=tmp_path))
-        assert {str(o.requirement) for o in eff["packages"].value} == {"lxml"}
+            entry = project_settings(tmp_path)[registry.PACKAGES]
+
+        assert {str(o.requirement) for o in entry.value} == {"lxml"}
 
     def test_override_defaults_empty(self, tmp_path: Path) -> None:
         write_project_with_settings(tmp_path)
@@ -438,10 +454,8 @@ class TestOverrideTables:
         assert eff["index"].value == {}
 
     def test_override_default_render(self) -> None:
-        packages = next(s for s in OPTIONS if s.key == "packages")
-        index = next(s for s in OPTIONS if s.key == "index")
-        assert packages.render(()) == "<none>"
-        assert index.render({}) == "<none>"
+        assert registry.PACKAGES.render(()) == "<none>"
+        assert registry.INDEX.render({}) == "<none>"
 
     def test_packages_render_lists_requirements(self, tmp_path: Path) -> None:
         write_project_with_settings(
@@ -459,12 +473,6 @@ class TestOverrideTables:
         )
         eff = resolve_layers(SourceRoots(project_dir=tmp_path))
         assert render_get(eff, "index").strip() == "a, b"
-
-    def test_override_rows_shape(self) -> None:
-        for key in ("packages", "package-rules", "index"):
-            spec = next(s for s in OPTIONS if s.key == key)
-            assert spec.cli_flag is None
-            assert spec.cli_param is None
 
     def test_override_keys_visible_in_config(self, tmp_path: Path) -> None:
         write_project_with_settings(

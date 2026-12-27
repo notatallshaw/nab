@@ -174,7 +174,7 @@ def project_cli_override_records(
         if ev.origin.kind is not SourceKind.CLI or spec.cli_flag is None:
             continue
 
-        records.append((spec.cli_flag, spec.render(ev.value)))
+        records.append((spec.cli_flag, ev.spec.render(ev.value)))
 
     return tuple(records)
 
