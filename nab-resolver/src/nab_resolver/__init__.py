@@ -19,7 +19,7 @@ between 0.0.x releases. Other module paths are internal.
                             walk_selected
     nab_resolver.root       ROOT, RootPackage
     nab_resolver.testing    ProviderConformanceError, ProviderScenario, check_provider,
-                            check_provider_scenarios
+                            check_provider_scenarios, check_resolution_scenarios
     nab_resolver.types      DecisionPriority, Incompatibility, IncompatibilityCause,
                             RangeProtocol, RootRequirement, Term
 
