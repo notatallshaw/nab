@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("hashlib", "operator", "stat")
+__lazy_modules__ = ("hashlib", "nab_project._hashes", "operator", "stat")
 
 import hashlib
 import os
 import stat
 from operator import attrgetter
 from typing import TYPE_CHECKING
+
+from .._hashes import stream_digest
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -30,7 +32,6 @@ def _file_state(info: os.stat_result) -> tuple[int, int, int, int, int]:
 
 def _file_hash(path: Path, info: os.stat_result) -> bytes:
     """Hash the regular file observed by the directory scan."""
-    digest = hashlib.sha256()
     with open(path, "rb", opener=_open_source) as stream:
         # A disappearing entry or one replaced by a symlink or special file
         # must send the caller through the ordinary backend.
@@ -40,15 +41,16 @@ def _file_hash(path: Path, info: os.stat_result) -> bytes:
             msg = "source file changed during the scan"
             raise OSError(msg)
 
-        while block := stream.read(128 * 1024):
-            digest.update(block)
+        digest = stream_digest(stream, "sha256")
+
         # On Windows, lstat and fstat can report different permission bits
         # and ctime for the same file. Compare ctime on the open descriptor.
         after = os.fstat(stream.fileno())
         if _file_state(after) != state or after.st_ctime_ns != before.st_ctime_ns:
             msg = "source file changed during reading"
             raise OSError(msg)
-    return digest.digest()
+
+    return digest
 
 
 def _open_source(path: str, flags: int) -> int:

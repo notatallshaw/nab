@@ -21,6 +21,8 @@ from installer.utils import (
 
 from nab_index.cache import UNPACKED_WHEEL_BUCKET
 
+from ..._hashes import file_hexdigest, stream_digest
+
 if TYPE_CHECKING:
     import zipfile
     from collections.abc import Callable
@@ -30,13 +32,6 @@ if TYPE_CHECKING:
     from installer.sources import WheelFile
 
     _CloneFiles = Callable[[int, int], None]
-
-
-def _digest(stream: IO[bytes]) -> bytes:
-    digest = hashlib.sha256()
-    while block := stream.read(DEFAULT_BUFFER_SIZE):
-        digest.update(block)
-    return digest.digest()
 
 
 def _install_file(stream: IO[bytes], target: Path, staged: Path | None) -> str:
@@ -148,8 +143,8 @@ def install_library_wheel(
     root = Path(destination.scheme_dict[scheme])
     image = None
     if cache is not None:
-        with wheel.open("rb") as raw:
-            image = cache / UNPACKED_WHEEL_BUCKET / _digest(raw).hex()
+        image = cache / UNPACKED_WHEEL_BUCKET / file_hexdigest(wheel, "sha256")
+
     try:
         _materialize(archive, members, root, image)
     except OSError:
@@ -236,7 +231,9 @@ def _write_members(
             if clone_file is not None and _clone(clone_file, source, target):
                 with target.open("rb") as clone:
                     digest = (
-                        urlsafe_b64encode(_digest(clone)).rstrip(b"=").decode("ascii")
+                        urlsafe_b64encode(stream_digest(clone, "sha256"))
+                        .rstrip(b"=")
+                        .decode("ascii")
                     )
             else:
                 clone_file = None
