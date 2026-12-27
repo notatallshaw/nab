@@ -6,7 +6,6 @@ import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from shlex import split
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,8 +14,7 @@ from nab import _resolve
 from nab._commands import lock as _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
-from nab_project.lockfile.policy import LockPolicy
-from nab_test_support.lockfiles import nab_settings, wheels
+from nab_test_support.lockfiles import command_line, nab_settings, wheels
 
 from .lock_registry import Registry
 
@@ -345,33 +343,19 @@ def test_validated_prior_is_shared_with_the_write_summary(
     assert registry.command("--lock-policy", "prefer-existing") == 0
 
 
-def test_refresh_command_keeps_the_previous_lock_policy(
-    registry: Registry, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(registry.project.parent)
-
-    assert registry.command() == 0
+def test_recorded_command_keeps_the_previous_lock_policy(registry: Registry) -> None:
+    assert registry.command("--lock-policy", "prefer-existing") == 0
+    command = command_line(toml_io.load_path(registry.output))
 
     registry.add_release()
-    invocation = _lock._LockRun(
-        path=Path("pyproject.toml"),
-        output=Path("pylock.toml"),
-        groups=(),
-        all_groups=False,
-        extras=(),
-        all_extras=False,
-        offline=None,
-        build_requirements=False,
-        workspace_discovery=True,
-        excluded_workspace=frozenset(),
-        cli_overrides={"lock-policy": "prefer-existing"},
-        upgrade=False,
-        lock_policy=LockPolicy.PREFER_EXISTING,
-    )
+    registry.digest = "c" * 64
 
-    assert run(tuple(split(invocation.refresh_command())[1:])) == 0
+    assert run(tuple(command[1:])) == 0
 
     assert registry.versions() == {"a": "1", "b": "1"}
+    assert {wheel.hashes["sha256"] for wheel in wheels(registry.output)} == {
+        registry.digest
+    }
 
 
 @pytest.mark.parametrize(
