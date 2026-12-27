@@ -1,14 +1,21 @@
-"""Portable wheel listings for the universal lock tests."""
+"""Wheel listings and installation checks shared by the universal lock tests."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from packaging.pylock import PackageWheel
+
+from nab_provider.targets.environment import marker_environment
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from packaging.pylock import Pylock
+    from packaging.version import Version
+
+    from nab_provider.targets.model import ResolveTarget
     from nab_provider.testing import FakeFetchPort
 
 
@@ -37,3 +44,16 @@ def wheel_index(
         listings[name] = wheels
 
     return make_coordinator(listings=listings, metadata_by_url=metadata)
+
+
+def selected_versions(lock: Pylock, target: ResolveTarget) -> dict[str, Version]:
+    """Select one installable wheel per package using the target's markers and tags."""
+    versions: dict[str, Version] = {}
+    for package, artifact in lock.select(
+        environment=marker_environment(target.marker_env), tags=target.tags.ordered
+    ):
+        assert isinstance(artifact, PackageWheel)
+        assert package.version is not None
+        assert package.name not in versions
+        versions[package.name] = package.version
+    return versions

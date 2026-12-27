@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -17,11 +19,36 @@ from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator
 
-from .wheels import wheel_index
+from .wheels import selected_versions, wheel_index
+
+if TYPE_CHECKING:
+    from packaging.pylock import Pylock
+
+    from nab_project.resolve import ResolveResult
 
 _PLATFORM_WHEEL_SHA256 = (
     "170f4c280ebc110a306ff320681729df2ce8545154e5c829c1e8b182cf2fff79"
 )
+
+
+def _validated_lock(result: ResolveResult, inputs: ResolveInputs) -> Pylock:
+    lock = build_pylock(build_lock_input(result, inputs=inputs))
+    lock.validate()
+
+    # Each marker needs its own target. Counting matches per target alone can
+    # miss a marker shared by two targets and a second that matches neither.
+    targets = [item.target for item in result.target_results]
+    assert lock.environments is not None
+    matches = [
+        [target.label for target in targets if marker.evaluate(target.marker_env)]
+        for marker in lock.environments
+    ]
+    assert sorted(matches) == sorted([target.label] for target in targets)
+
+    for item in result.target_results:
+        assert selected_versions(lock, item.target) == item.pins
+
+    return lock
 
 
 @pytest.mark.parametrize(
@@ -71,28 +98,16 @@ def test_overlapping_root_markers_cover_each_python_partition(
         "py314-linux_x86_64",
     ]
 
-    pylock = build_pylock(build_lock_input(result, inputs=inputs))
-    pylock.validate()
-    assert len(pylock.environments) == len(targets) == 3
-    assert len(pylock.packages) == len(set(expected))
+    pylock = _validated_lock(result, inputs)
+    assert sorted(str(package.version) for package in pylock.packages) == sorted(
+        set(expected)
+    )
+    assert {str(package.requires_python) for package in pylock.packages} == {">=3.12"}
     if strategy is ResolutionStrategy.HIGHEST:
         assert pylock.packages[0].marker is None
 
     for item, version in zip(result.target_results, expected, strict=True):
-        target = item.target
         assert item.pins == {"a": Version(version)}
-        assert (
-            sum(marker.evaluate(target.marker_env) for marker in pylock.environments)
-            == 1
-        )
-        ((package, _),) = pylock.select(
-            environment=target.marker_env, tags=target.tags.ordered
-        )
-        assert (package.name, str(package.version), str(package.requires_python)) == (
-            "a",
-            version,
-            ">=3.12",
-        )
 
 
 def test_transitive_prerelease_admission_stays_in_its_fork() -> None:
@@ -108,16 +123,14 @@ def test_transitive_prerelease_admission_stays_in_its_fork() -> None:
             "c": {"1.0.0": (), "2.0.0b1": ()},
         }
     )
-    project_python = ">=3.12"
-    witness_python = ">=3.12,<3.13"
     targets = Matrix(
-        python=witness_python,
+        python=">=3.12,<3.13",
         platforms=(
             PlatformSpec("linux_x86_64"),
             PlatformSpec("windows_amd64"),
         ),
     ).expand()
-    inputs = ResolveInputs(requires_python=project_python)
+    inputs = ResolveInputs(requires_python=">=3.12")
 
     result = resolve_with_coordinator(
         coordinator,
@@ -141,38 +154,17 @@ def test_transitive_prerelease_admission_stays_in_its_fork() -> None:
         },
     }
 
-    pylock = build_pylock(build_lock_input(result, inputs=inputs))
-    pylock.validate()
-    assert len(pylock.environments) == len(targets) == 2
-    for target in targets:
-        assert (
-            sum(marker.evaluate(target.marker_env) for marker in pylock.environments)
-            == 1
-        )
-
-    a_packages = [package for package in pylock.packages if str(package.name) == "a"]
-    assert [(str(package.version), package.marker) for package in a_packages] == [
-        ("1.0.0", None)
-    ]
-    assert list(a_packages[0].dependencies or ()) == [
+    pylock = _validated_lock(result, inputs)
+    (a_package,) = (package for package in pylock.packages if package.name == "a")
+    assert str(a_package.version) == "1.0.0"
+    assert a_package.marker is None
+    assert list(a_package.dependencies or ()) == [
         {"name": "c", "version": "1.0.0"},
         {"name": "c", "version": "2.0.0b1"},
     ]
-    c_packages = [package for package in pylock.packages if str(package.name) == "c"]
-    assert len(c_packages) == 2
-    assert {str(package.version) for package in c_packages} == {"1.0.0", "2.0.0b1"}
-    expected_c = {
-        "linux_x86_64": "2.0.0b1",
-        "windows_amd64": "1.0.0",
-    }
-    for target in targets:
-        matching_c = [
-            package
-            for package in c_packages
-            if package.marker is None or package.marker.evaluate(target.marker_env)
-        ]
-        assert len(matching_c) == 1
-        assert str(matching_c[0].version) == expected_c[target.platform_id]
+    assert sorted(
+        str(package.version) for package in pylock.packages if package.name == "c"
+    ) == ["1.0.0", "2.0.0b1"]
 
 
 def test_conditional_dependency_stays_in_its_package_fork() -> None:
@@ -183,16 +175,14 @@ def test_conditional_dependency_stays_in_its_package_fork() -> None:
             "b": {"1.0.0": ()},
         }
     )
-    project_python = ">=3.12"
-    witness_python = ">=3.12,<3.13"
     targets = Matrix(
-        python=witness_python,
+        python=">=3.12,<3.13",
         platforms=(
             PlatformSpec("linux_x86_64"),
             PlatformSpec("macos_arm64"),
         ),
     ).expand()
-    inputs = ResolveInputs(requires_python=project_python)
+    inputs = ResolveInputs(requires_python=">=3.12")
 
     result = resolve_with_coordinator(
         coordinator,
@@ -216,38 +206,17 @@ def test_conditional_dependency_stays_in_its_package_fork() -> None:
         "py312-macos_arm64": {"a": Version("1.0.0")},
     }
 
-    pylock = build_pylock(build_lock_input(result, inputs=inputs))
-    pylock.validate()
-    assert len(pylock.environments) == len(targets) == 2
-    for target in targets:
-        assert (
-            sum(marker.evaluate(target.marker_env) for marker in pylock.environments)
-            == 1
-        )
-
-    a_packages = [package for package in pylock.packages if str(package.name) == "a"]
+    pylock = _validated_lock(result, inputs)
+    a_packages = [package for package in pylock.packages if package.name == "a"]
     assert len(a_packages) == 2
     assert {str(package.version) for package in a_packages} == {"1.0.0", "2.0.0"}
     a_by_version = {str(package.version): package for package in a_packages}
     assert list(a_by_version["1.0.0"].dependencies or ()) == []
     assert list(a_by_version["2.0.0"].dependencies or ()) == [{"name": "b"}]
 
-    b_packages = [package for package in pylock.packages if str(package.name) == "b"]
-    assert len(b_packages) == 1
-    assert str(b_packages[0].version) == "1.0.0"
-    assert b_packages[0].marker is not None
-
-    expected_packages = {
-        "linux_x86_64": [("a", "2.0.0"), ("b", "1.0.0")],
-        "macos_arm64": [("a", "1.0.0")],
-    }
-    for target in targets:
-        matching_packages = sorted(
-            (str(package.name), str(package.version))
-            for package in pylock.packages
-            if package.marker is None or package.marker.evaluate(target.marker_env)
-        )
-        assert matching_packages == expected_packages[target.platform_id]
+    (b_package,) = (package for package in pylock.packages if package.name == "b")
+    assert str(b_package.version) == "1.0.0"
+    assert b_package.marker is not None
 
 
 def test_platform_marked_root_keeps_its_compatible_wheel() -> None:
@@ -316,26 +285,12 @@ def test_platform_marked_root_keeps_its_compatible_wheel() -> None:
         for target_result in result.target_results
     )
 
-    pylock = build_pylock(build_lock_input(result, inputs=inputs))
-    pylock.validate()
-    assert pylock.requires_python is not None
+    pylock = _validated_lock(result, inputs)
     assert str(pylock.requires_python) == project_python
-    assert len(pylock.environments) == len(targets) == 2
-    marker_witnesses = [
-        frozenset(
-            target.label for target in targets if marker.evaluate(target.marker_env)
-        )
-        for marker in pylock.environments
-    ]
-    assert set(marker_witnesses) == {
-        frozenset({"py312-linux_x86_64"}),
-        frozenset({"py312-windows_amd64"}),
-    }
 
-    assert [
-        (str(package.name), str(package.version)) for package in pylock.packages
-    ] == [("win-only", "1.0.0")]
     (package,) = pylock.packages
+    assert package.name == "win-only"
+    assert str(package.version) == "1.0.0"
     assert package.marker is not None
     assert {
         target.label: package.marker.evaluate(target.marker_env) for target in targets
@@ -416,22 +371,7 @@ def test_platform_and_implementation_forks_keep_transitive_dependencies() -> Non
         },
     }
 
-    pylock = build_pylock(build_lock_input(result, inputs=inputs))
-    pylock.validate()
-    assert pylock.environments is not None
-    assert len(pylock.environments) == len(targets) == 4
-    assert {
-        frozenset(
-            target.label for target in targets if marker.evaluate(target.marker_env)
-        )
-        for marker in pylock.environments
-    } == {
-        frozenset({"py312-linux_x86_64"}),
-        frozenset({"pp312-linux_x86_64"}),
-        frozenset({"py312-macos_arm64"}),
-        frozenset({"pp312-macos_arm64"}),
-    }
-
+    pylock = _validated_lock(result, inputs)
     pins = [(str(package.name), str(package.version)) for package in pylock.packages]
     references = resolve_dependency_references(pylock)
     assert {
@@ -443,10 +383,3 @@ def test_platform_and_implementation_forks_keep_transitive_dependencies() -> Non
         (("a", "1.0.0"), ("b", "2.0.0")),
         (("b", "1.0.0"), ("c", "1.0.0")),
     }
-
-    for item in result.target_results:
-        target = item.target
-        selected = pylock.select(
-            environment=target.marker_env, tags=target.tags.ordered
-        )
-        assert {package.name: package.version for package, _ in selected} == item.pins

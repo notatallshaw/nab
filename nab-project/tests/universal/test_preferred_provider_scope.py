@@ -31,6 +31,8 @@ from nab_resolver.errors import ResolutionTerminatedError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import RangeProtocol, RootRequirement
 
+from .wheels import wheel_index
+
 
 def target(platform: str, python: str = "3.12") -> ResolveTarget:
     """Build an explicit target without consulting the host environment."""
@@ -41,27 +43,16 @@ def target(platform: str, python: str = "3.12") -> ResolveTarget:
 
 def changing_registry() -> FakeFetchPort:
     """Make z's newest release change its x dependency across platforms."""
-    declarations = {
-        "a": {"1": ("x>=1", "z>=1")},
-        "x": {"1": (), "2": (), "3": ()},
-        "z": {
-            "1": ("x==1",),
-            "2": ('x==1; sys_platform == "linux"', 'x==2; sys_platform == "win32"'),
-        },
-    }
-    listings = {}
-    metadata = {}
-    for package, versions in declarations.items():
-        wheels = []
-        for version, dependencies in versions.items():
-            wheel = make_wheel(version, package=package, hashes=(("sha256", "a" * 64),))
-            assert wheel.metadata_url is not None
-            wheels.append(wheel)
-            metadata[wheel.metadata_url] = make_metadata(
-                package, version, *dependencies
-            )
-        listings[package] = wheels
-    return make_coordinator(listings=listings, metadata_by_url=metadata)
+    return wheel_index(
+        {
+            "a": {"1": ("x>=1", "z>=1")},
+            "x": {"1": (), "2": (), "3": ()},
+            "z": {
+                "1": ("x==1",),
+                "2": ('x==1; sys_platform == "linux"', 'x==2; sys_platform == "win32"'),
+            },
+        }
+    )
 
 
 def test_refused_model_cannot_carry_provisional_clauses_into_fallback(
@@ -71,8 +62,8 @@ def test_refused_model_cannot_carry_provisional_clauses_into_fallback(
     refused_with_pending: list[int] = []
     trial_decisions: list[int] = []
     normal_decisions: list[int] = []
-    original_resolve = Resolver.resolve
-    original_trial = Resolver.try_resolve_preferred
+    original_resolve = Resolver[str, Version].resolve
+    original_trial = Resolver[str, Version].try_resolve_preferred
 
     def resolve(
         self: Resolver[str, Version],
@@ -81,7 +72,6 @@ def test_refused_model_cannot_carry_provisional_clauses_into_fallback(
         constraints: Mapping[str, RangeProtocol[Version]] | None = None,
     ) -> dict[str, Version]:
         provider = self.provider
-
         assert isinstance(provider, Provider)
         assert provider.target is not None
         normal_started.append(
@@ -220,18 +210,12 @@ def test_trial_does_not_swallow_a_one_shot_termination() -> None:
 
 
 def test_target_markers_can_add_and_remove_packages_from_the_hint() -> None:
-    a = make_wheel("1", package="a", hashes=(("sha256", "a" * 64),))
-    b = make_wheel("1", package="b", hashes=(("sha256", "b" * 64),))
-
-    assert a.metadata_url is not None
-    assert b.metadata_url is not None
     result = resolve_with_coordinator(
-        make_coordinator(
-            listings={"a": [a], "b": [b]},
-            metadata_by_url={
-                a.metadata_url: make_metadata("a", "1", 'b; sys_platform == "win32"'),
-                b.metadata_url: make_metadata("b", "1"),
-            },
+        wheel_index(
+            {
+                "a": {"1": ('b; sys_platform == "win32"',)},
+                "b": {"1": ()},
+            }
         ),
         [target("linux_x86_64"), target("windows_amd64"), target("linux_x86_64")],
         [Requirement("a")],
@@ -276,7 +260,7 @@ def test_missing_target_extra_is_reported_by_ordinary_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ordinary_targets: list[str] = []
-    original_resolve = Resolver.resolve
+    original_resolve = Resolver[str, Version].resolve
 
     def resolve(
         self: Resolver[str, Version],
@@ -285,7 +269,6 @@ def test_missing_target_extra_is_reported_by_ordinary_fallback(
         constraints: Mapping[str, RangeProtocol[Version]] | None = None,
     ) -> dict[str, Version]:
         provider = self.provider
-
         assert isinstance(provider, Provider)
         assert provider.target is not None
         ordinary_targets.append(provider.target.marker_env["sys_platform"])
@@ -351,7 +334,11 @@ def test_preferred_trial_filters_only_complete_selected_release() -> None:
     assert first.distributions_seen == 21
     assert second.distributions_seen == 2
     assert second.lock is not None
-    assert len(second.lock.pins["a"].wheels) == 2
+    pin = second.lock.pins["a"]
+    assert isinstance(pin, IndexPin)
+    assert sorted(wheel.url for wheel in pin.wheels) == sorted(
+        [history[-1].url, alias.url]
+    )
 
 
 def test_upload_cutoff_still_validates_historical_rows() -> None:
