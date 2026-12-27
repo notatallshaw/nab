@@ -37,8 +37,15 @@ from nab_provider.policy import (
 )
 from nab_provider.sources.vcs_admission import VcsConfig
 from types import MappingProxyType
+from typing import (
+    Literal,
+    NoReturn,
+)
 
-OPTIONS: tuple[Opt, ...] = (
+_DEFAULT_HTTP_BACKEND: Literal["urllib3"] = "urllib3"
+_DEFAULT_FORMAT: Literal["pylock"] = "pylock"
+
+OPTIONS = (
     Opt(
         "resolution",
         scope=Scope.PROJECT,
@@ -329,7 +336,7 @@ OPTIONS: tuple[Opt, ...] = (
     Opt(
         "environment",
         scope=Scope.PROJECT,
-        rdefault=MappingProxyType({}),
+        rdefault=MappingProxyType[str, NoReturn]({}),
         parse=targets.parse_environment,
         render=hooks.render_environment,
         type_label="table(python,platform[,knobs],implementation)",
@@ -362,7 +369,7 @@ OPTIONS: tuple[Opt, ...] = (
     Opt(
         "uv-packages",
         scope=Scope.PROJECT,
-        rdefault=MappingProxyType({}),
+        rdefault=MappingProxyType[str, NoReturn]({}),
         parse=project.parse_uv_packages,
         render=hooks.render_uv_packages,
         type_label="table(package=bool)",
@@ -403,7 +410,7 @@ OPTIONS: tuple[Opt, ...] = (
     Opt(
         "plans",
         scope=Scope.PROJECT,
-        rdefault=MappingProxyType({}),
+        rdefault=MappingProxyType[str, NoReturn]({}),
         parse=project.parse_input_tables,
         render=hooks.render_input_tables,
         type_label="table(lock-plan)",
@@ -414,7 +421,7 @@ OPTIONS: tuple[Opt, ...] = (
     Opt(
         "input-sources",
         scope=Scope.PROJECT,
-        rdefault=MappingProxyType({}),
+        rdefault=MappingProxyType[str, NoReturn]({}),
         parse=project.parse_input_tables,
         render=hooks.render_input_tables,
         type_label="table(input-source)",
@@ -491,7 +498,7 @@ OPTIONS: tuple[Opt, ...] = (
     Opt(
         "index",
         scope=Scope.PROJECT,
-        rdefault=MappingProxyType({}),
+        rdefault=MappingProxyType[str, NoReturn]({}),
         parse=hooks.parse_index_overrides,
         render=hooks.render_index_overrides,
         type_label="table(index-override)",
@@ -567,7 +574,7 @@ OPTIONS: tuple[Opt, ...] = (
         env=True,
         commands=("lock", "download", "config"),
         default=None,
-        rdefault="urllib3",
+        rdefault=_DEFAULT_HTTP_BACKEND,
         parse=scalars.parse_http_backend,
         render=hooks.render_text,
         type_label="enum(httpx|httpx2|urllib3)",
@@ -622,7 +629,7 @@ OPTIONS: tuple[Opt, ...] = (
         env=True,
         commands=("lock", "config"),
         default=None,
-        rdefault="pylock",
+        rdefault=_DEFAULT_FORMAT,
         parse=scalars.parse_lock_format,
         render=hooks.render_text,
         type_label="enum(pylock|pdm|poetry|uv|requirements|requirements-without-hashes)",
@@ -800,7 +807,19 @@ OPTIONS: tuple[Opt, ...] = (
     ),
 )
 
-SUB_ROWS: tuple[Opt, ...] = (
+(
+    RESOLUTION, DECISION_ORDER, MODE, CONSTRAINTS, DEFAULT_GROUPS, BASE_GROUP,
+    BUILD_GROUP, REQUIRES_PYTHON, UPLOADED_PRIOR_TO, DIST_POLICY, METADATA_POLICY,
+    ASSUME_UNIVERSAL_DEPS, ASSUME_CONSISTENT_METADATA, CACHE_BUILT_METADATA,
+    ALLOW_ZIP_SDISTS, BUILD_POLICY, BUILD_REQUIRES_DEPTH, ENVIRONMENT, VCS, WORKSPACE,
+    UV_PACKAGES, IMPORT_UV_PACKAGES, IMPORT_PDM_SETTINGS, IMPORT_POETRY_SETTINGS, PLANS,
+    INPUT_SOURCES, INDEXES, LOCAL_SOURCES, VCS_SOURCES, ARCHIVE_SOURCES, PACKAGES,
+    PACKAGE_RULES, INDEX, CONFLICTS, MATRIX, OFFLINE, CACHE_DIR, HTTP_BACKEND,
+    MAX_CONCURRENCY, LOCK_POLICY, FORMAT, CACHE, PLAN, GROUPS, ALL_GROUPS, EXTRAS,
+    ALL_EXTRAS, WORKSPACE_DISCOVERY, BUILD_REQUIREMENTS, NO_EMIT_WORKSPACE,
+) = OPTIONS
+
+SUB_ROWS = (
     Opt(
         "python",
         scope=Scope.PROJECT,

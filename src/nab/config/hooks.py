@@ -42,7 +42,7 @@ if TYPE_CHECKING:
         MatrixInclude,
     )
 
-    from ..flagtypes import EnumValue
+    from ..flagtypes import EnumValue, HttpBackend, LockFormat
 
 __all__ = [
     "declaring_dir",
@@ -471,7 +471,7 @@ def render_enum_value(value: EnumValue) -> str:
     return value.value
 
 
-def render_text(value: str | int) -> str:
+def render_text(value: HttpBackend | LockFormat | int) -> str:
     """Render a scalar row's value as plain text."""
     return str(value)
 

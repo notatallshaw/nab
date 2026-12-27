@@ -1,7 +1,7 @@
 """Select effective configuration values and retain their sources.
 
-:data:`OPTIONS` contains the generated keyed options in display order.
-Sources bind whole values by rank; the two project files share a rank.
+:data:`nab.config.registry.OPTIONS` lists the options in display order.
+Sources bind whole values by rank. The two project files share a rank.
 CLI table-key flags replace only the keys they name.
 
 """
@@ -23,17 +23,18 @@ __lazy_modules__ = (
 import enum
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Final, Generic, NoReturn, TypeVar
 
 from nab_candidates.records import HashableRecord
 from nab_project import toml_io
 from nab_provider.policy import ResolveMode
 from nab_resolver.diagnostics import DiagnosticMessage, Suggestion
 
+from . import registry
 from .assignments import CliSetting, parse_settings
 from .errors import CliTableError, SourceConfigError
 from .hooks import declaring_dir, key_prefix
-from .registry import OPTIONS
 from .subflags import (
     BY_PARENT,
     CliTable,
@@ -45,12 +46,21 @@ from .subflags import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from typing import TypeGuard
 
-    from nab_provider.targets.matrix import Matrix
+    from typing_extensions import TypeVar as TypeVarWithDefault
 
     from .._cli.definition.model import Opt
 
     _RawBinding = Mapping[str, object] | CliTable | CliSetting
+    _SettingValue_co = TypeVarWithDefault(
+        "_SettingValue_co", covariant=True, default=object
+    )
+else:
+    _SettingValue_co = TypeVar("_SettingValue_co", covariant=True)
+
+_ParsedSetting = TypeVar("_ParsedSetting")
+_BuiltinDefault = TypeVar("_BuiltinDefault")
 
 __all__ = [
     "BY_KEY",
@@ -58,6 +68,7 @@ __all__ = [
     "Layer",
     "Origin",
     "RejectedLayer",
+    "Settings",
     "SourceKind",
     "build_cli_layer",
     "build_cli_overrides",
@@ -102,7 +113,7 @@ _PRECEDENCE: dict[SourceKind, int] = {
     SourceKind.CLI: 5,
 }
 
-BY_KEY: dict[str, Opt] = {row.name: row for row in OPTIONS}
+BY_KEY: dict[str, Opt] = {row.name: row for row in registry.OPTIONS}
 
 
 def project_key_path(key: str, kind: SourceKind) -> str:
@@ -148,7 +159,9 @@ def plan_settings_layer(
 def pyproject_registry_keys() -> frozenset[str]:
     """Return registry keys allowed in pyproject ``[tool.nab]``."""
     return frozenset(
-        spec.name for spec in OPTIONS if spec.allowed_in_toml(SourceKind.PYPROJECT)
+        spec.name
+        for spec in registry.OPTIONS
+        if spec.allowed_in_toml(SourceKind.PYPROJECT)
     )
 
 
@@ -183,7 +196,7 @@ def scope_label(kind: SourceKind) -> str:
 
 
 # A source that declared no table a sub-flag spells.
-_NO_RAW: Mapping[str, _RawBinding] = {}
+_NO_RAW = MappingProxyType[str, NoReturn]({})
 
 
 class Layer(HashableRecord):
@@ -226,7 +239,7 @@ class RejectedLayer(HashableRecord):
         self.reason = reason
 
 
-class EffectiveValue(HashableRecord):
+class EffectiveValue(HashableRecord, Generic[_SettingValue_co]):
     """One option's winning value plus its full shadowed stack."""
 
     __slots__ = __match_args__ = (
@@ -238,31 +251,56 @@ class EffectiveValue(HashableRecord):
         "cli_table",
     )
 
-    spec: Opt
-    value: Any
     origin: Origin
-    # Bindings in ascending precedence; the final binding wins.
-    stack: tuple[tuple[Origin, object], ...]
     rejected: tuple[RejectedLayer, ...]
     # An explicit whole-value assignment or named table sub-flags.
     cli_table: CliTable | CliSetting | None
 
     def __init__(
         self,
-        spec: Opt,
-        value: Any,
+        spec: Opt[_SettingValue_co, _SettingValue_co],
+        value: _SettingValue_co,
         origin: Origin,
-        stack: tuple[tuple[Origin, object], ...],
+        stack: tuple[tuple[Origin, _SettingValue_co], ...],
         rejected: tuple[RejectedLayer, ...] = (),
         cli_table: CliTable | CliSetting | None = None,
     ) -> None:
         """Record the value ``origin`` bound for ``spec``."""
-        self.spec = spec
-        self.value = value
+        self.spec: Final = spec
+        self.value: Final = value
         self.origin = origin
-        self.stack = stack
+        # Bindings in ascending precedence, with the winning value last.
+        self.stack: Final = stack
         self.rejected = rejected
         self.cli_table = cli_table
+
+
+def _resolved_with(
+    entry: EffectiveValue, option: Opt[_ParsedSetting, _BuiltinDefault]
+) -> TypeGuard[EffectiveValue[_ParsedSetting | _BuiltinDefault]]:
+    """Check which option supplied the parser and default for this setting."""
+    return entry.spec is option
+
+
+class Settings:
+    """Read a heterogeneous configuration by its declared options."""
+
+    __slots__ = ("_entries",)
+
+    def __init__(self, entries: Mapping[str, EffectiveValue]) -> None:
+        """Keep the selected entries and their original provenance."""
+        self._entries = entries
+
+    def __getitem__(
+        self, option: Opt[_ParsedSetting, _BuiltinDefault]
+    ) -> EffectiveValue[_ParsedSetting | _BuiltinDefault]:
+        """Look up a value using the parser and default that produced it."""
+        entry = self._entries[option.name]
+        if not _resolved_with(entry, option):
+            msg = f"{option.name!r} was resolved with a different option"
+            raise ValueError(msg)
+
+        return entry
 
 
 def build_cli_overrides(
@@ -274,13 +312,14 @@ def build_cli_overrides(
     are collected by :func:`build_cli_tables`.
     """
     out: dict[str, object] = {}
-    for spec in OPTIONS:
+    for spec in registry.OPTIONS:
         if spec.cli_param is None:
             continue
         value = parameters.get(spec.cli_param)
         if value is None or (isinstance(value, tuple) and not value):
             continue
         out[spec.name] = value
+
     # Include named sub-flags before checking whole-value assignments for conflicts.
     out.update(build_cli_tables(parameters, flags))
     settings = cli_argument_tokens(parameters.get("setting"), "--setting")
@@ -323,12 +362,12 @@ def resolve_config(
         rejected_by_key.setdefault(refusal.key, []).append(refusal)
 
     out: dict[str, EffectiveValue] = {}
-    for spec in OPTIONS:
+    for spec in registry.OPTIONS:
         stack = bindings.get(spec.name, [])
         _check_project_file_conflict(spec, stack)
         cli_table: CliTable | CliSetting | None = None
         raw = cli_layer.raw.get(spec.name)
-        if raw is not None and isinstance(raw, (CliTable, CliSetting)):
+        if isinstance(raw, (CliTable, CliSetting)):
             cli_table = raw
             stack.append(_folded(spec, cli_table, all_layers))
 
@@ -352,14 +391,15 @@ def resolve_config(
 
 def _apply_mode_default(effective: dict[str, EffectiveValue]) -> None:
     """Derive an unset mode from the matrix selected by configuration precedence."""
-    mode = effective["mode"]
-    matrix: Matrix | None = effective["matrix"].value
+    settings = Settings(effective)
+    mode = settings[registry.MODE]
+    matrix = settings[registry.MATRIX].value
     if mode.origin.kind is not SourceKind.DEFAULT or matrix is None:
         return
 
     value = ResolveMode.UNIVERSAL if matrix.target_count() > 1 else ResolveMode.SPECIFIC
     origin = Origin(SourceKind.DEFAULT, "inferred from matrix")
-    effective["mode"] = EffectiveValue(
+    effective[registry.MODE.name] = EffectiveValue(
         spec=mode.spec,
         value=value,
         origin=origin,
@@ -398,7 +438,7 @@ def _file_raw(spec: Opt, all_layers: Sequence[Layer]) -> Mapping[str, object] | 
             continue
 
         raw = layer.raw.get(spec.name)
-        if isinstance(raw, Mapping):
+        if raw is not None and not isinstance(raw, (CliSetting, CliTable)):
             return raw
     return None
 
