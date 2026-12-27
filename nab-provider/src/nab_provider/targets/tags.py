@@ -667,8 +667,8 @@ class _AxisIndex(HashableRecord):
     ``multiplied`` holds the first index of each interpreter/abi block the
     platform axis multiplies, ``fixed`` the index of each tag that names a
     platform of its own, and ``platforms`` each platform tag's offset within
-    a block.  A repeated entry overwrites the earlier one, which is also the
-    index :attr:`TagSet.rank` keeps for a repeated tag.
+    a block. Each table keeps the first occurrence so repeating a tag
+    cannot lower a wheel's preference.
     """
 
     __match_args__ = ("multiplied", "fixed", "platforms")
@@ -692,23 +692,23 @@ class _AxisIndex(HashableRecord):
     def of(self, tag: Tag) -> int | None:
         """Return ``tag``'s preference index, or None if unaccepted.
 
-        The interpreter-agnostic ``any`` platform is never on the platform
-        axis, so no tag is reachable both as a block member and as an entry
-        naming its own platform.
+        A tag can occur on its own and in a block of platforms. Keep
+        whichever comes first in the expanded order.
         """
+        fixed = self.fixed.get(tag)
         offset = self.platforms.get(tag.platform)
         if offset is None:
-            return self.fixed.get(tag)
+            return fixed
 
         base = self.multiplied.get((tag.interpreter, tag.abi))
-        if base is not None:
-            return base + offset
+        if base is None:
+            # Only an open ABI needs to parse the wheel's native tag.
+            base = self.multiplied.get((tag.interpreter, None))
+            if base is None or _native_abi_family(tag) is None:
+                return fixed
 
-        # Only an open ABI needs to parse the wheel's native tag.
-        base = self.multiplied.get((tag.interpreter, None))
-        if base is not None and _native_abi_family(tag) is not None:
-            return base + offset
-        return self.fixed.get(tag)
+        position = base + offset
+        return position if fixed is None or position < fixed else fixed
 
 
 class TagSet(HashableRecord):
@@ -790,10 +790,10 @@ class TagSet(HashableRecord):
         for entry in self._entries:
             if entry[2] is None:
                 interpreter, abi, _ = entry
-                multiplied[(interpreter, abi)] = base
+                multiplied.setdefault((interpreter, abi), base)
                 base += len(self._platforms)
             else:
-                fixed[ptags.Tag(*entry)] = base
+                fixed.setdefault(ptags.Tag(*entry), base)
                 base += 1
 
         return _AxisIndex(multiplied, fixed, _platform_offsets(self._platforms))
@@ -1048,7 +1048,10 @@ def _platform_offsets(platforms: tuple[str, ...]) -> Mapping[str, int]:
     A matrix's targets differ on the interpreter/abi axis and share the
     platform one, so one table serves every target built from ``platforms``.
     """
-    return {platform: i for i, platform in enumerate(platforms)}
+    offsets: dict[str, int] = {}
+    for index, platform in enumerate(platforms):
+        offsets.setdefault(platform, index)
+    return offsets
 
 
 def _python_pair(python_version: str) -> tuple[int, int]:
