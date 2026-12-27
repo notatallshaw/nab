@@ -56,11 +56,11 @@ from nab_provider.ranges import VersionRange
 from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
-from nab_resolver.errors import ResolutionTerminatedError
 
 from ._shared.datetime import parse_datetime
 from ._shared.json import read_benchmark_json
 from ._shared.paths import result_directory_label
+from ._shared.resolution import proved_conflict
 from ._shared.source import SourceState, get_git_source_state
 from ._shared.universal_result import (
     MANIFEST_FILENAME,
@@ -511,10 +511,7 @@ def _target_record(target_result: TargetResult) -> TargetRecord:
     }
 
     if error is not None:
-        record["proved_conflict"] = (
-            not isinstance(error, ResolutionTerminatedError)
-            and error.incompatibility is not None
-        )
+        record["proved_conflict"] = proved_conflict(error)
     return record
 
 
