@@ -61,11 +61,10 @@ def test_arbitrary_host_abort_charges_completed_rounds_and_preserves_identity(
     restarted = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         max_rounds=session.remaining_rounds,
         preferred_candidate={"app": app}.get if preferred else None,
     )
+
     assert restarted.stats.rounds == 0
     assert restarted.solve().candidates == {"app": app}
     assert restarted.remaining_rounds == initial - first_rounds - restarted.stats.rounds
@@ -83,11 +82,10 @@ def test_zero_budget_stops_before_host_callbacks(preferred: bool) -> None:
     session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         max_rounds=0,
         preferred_candidate=read_preferred if preferred else None,
     )
+
     with pytest.raises(ResolutionLimitError):
         session.solve()
 
@@ -101,19 +99,20 @@ def test_domain_abort_on_exact_final_round_reports_the_terminal_limit() -> None:
     first = CandidateResolution.from_catalogue(
         InterruptedCatalogue(app, DomainChangedError()),
         {"app": Range[int].full()},
-        (),
-        {},
     )
+
     with pytest.raises(DomainChangedError):
         first.solve()
+
     boundary = first.stats.rounds
     assert boundary > 0
 
     error = DomainChangedError("last permitted round")
     catalogue = InterruptedCatalogue(app, error)
     session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range[int].full()}, (), {}, max_rounds=boundary
+        catalogue, {"app": Range[int].full()}, max_rounds=boundary
     )
+
     with pytest.raises(ResolutionLimitError) as caught:
         session.solve()
 
@@ -131,8 +130,6 @@ def test_terminal_metadata_error_is_not_retried_or_replaced(preferred: bool) -> 
     session = CandidateResolution.from_catalogue(
         catalogue,
         {"app": Range[int].full()},
-        (),
-        {},
         preferred_candidate={"app": app}.get if preferred else None,
     )
     initial = session.remaining_rounds
@@ -170,10 +167,9 @@ def test_listing_abort_before_any_solver_round_spends_nothing() -> None:
             raise error
 
     catalogue = ListingChanged((app,))
-    session = CandidateResolution.from_catalogue(
-        catalogue, {"app": Range[int].full()}, (), {}
-    )
+    session = CandidateResolution.from_catalogue(catalogue, {"app": Range[int].full()})
     initial = session.remaining_rounds
+
     with pytest.raises(DomainChangedError) as caught:
         session.solve()
 
@@ -185,12 +181,13 @@ def test_listing_abort_before_any_solver_round_spends_nothing() -> None:
 def test_success_on_the_final_permitted_round_is_not_exhaustion_failure() -> None:
     app = Choice("app", 1)
     control = CandidateResolution.from_catalogue(
-        Catalogue((app,)), {"app": Range[int].full()}, (), {}
+        Catalogue((app,)), {"app": Range[int].full()}
     )
+
     assert control.solve().candidates == {"app": app}
     needed = control.stats.rounds
     session = CandidateResolution.from_catalogue(
-        Catalogue((app,)), {"app": Range[int].full()}, (), {}, max_rounds=needed
+        Catalogue((app,)), {"app": Range[int].full()}, max_rounds=needed
     )
 
     assert session.solve().candidates == {"app": app}

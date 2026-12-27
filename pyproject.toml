@@ -570,12 +570,13 @@ executionEnvironments = [
     { root = "nab-resolver/tests", reportMissingParameterType = "none", reportMissingTypeArgument = "none", reportUnknownLambdaType = "none" },
 ]
 # Nox uses the standalone script paths here to build the file lists for
-# the other checkers. Pyright also checks the CLI and resolver suites.
+# the other checkers. Pyright also checks the listed test directories.
 include = [
     "nab-resolver/src",
     "nab-resolver/tests",
     "nab-markersets/src",
     "nab-candidates/src",
+    "nab-candidates/tests",
     "nab-provider/src",
     "nab-project/src",
     "nab-index/src",

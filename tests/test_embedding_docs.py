@@ -1,4 +1,4 @@
-"""Execute the resolver guide and project README examples."""
+"""Execute the resolver and package file guides and the project README examples."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from nab_resolver.errors import ResolutionError
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
 from ._markdown import fenced_blocks
+from ._subprocess import run_python
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GUIDE = REPO_ROOT / "docs" / "how-to" / "embed-the-resolver.md"
@@ -68,6 +69,24 @@ def test_the_guide_prints_what_it_documents() -> None:
             assert printed.getvalue() == expected, (
                 f"{GUIDE.name} python block {position} no longer prints this output"
             )
+
+
+def test_package_file_guide_resolves_the_declared_wheels(tmp_path: Path) -> None:
+    guide = REPO_ROOT / "docs" / "how-to" / "resolve-package-files.md"
+    blocks = [
+        body
+        for language, body in fenced_blocks(guide.read_text(encoding="utf-8"))
+        if language == "python"
+    ]
+    assert blocks
+
+    # Later examples reuse the catalogue and imports from the first block.
+    script = tmp_path / "resolve_package_files.py"
+    script.write_text("\n".join(blocks), encoding="utf-8")
+
+    result = run_python("-I", script)
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_project_readme_resolves_for_the_host(tmp_path: Path) -> None:
