@@ -48,7 +48,10 @@ def ms(text: str) -> MarkerSet:
 def test_prepare_environment_preserves_values_when_full_is_absent_or_empty(
     full: str | None,
 ) -> None:
-    env = {"python_full_version": full, "sys_platform": "linux"}
+    env = {"sys_platform": "linux"}
+    if full is not None:
+        env["python_full_version"] = full
+
     assert marker_env._repair_full_version(env) is env
 
 
@@ -541,8 +544,9 @@ def test_operators_reject_foreign_operands() -> None:
         assert a.__sub__(other) is NotImplemented
         assert a.__eq__(other) is NotImplemented
         assert a != other
+
     with pytest.raises(TypeError):
-        _ = a & "linux"  # type: ignore[operator]
+        _ = a & "linux"
 
 
 def test_difference_is_intersection_with_the_complement() -> None:
@@ -583,22 +587,23 @@ def test_contains_is_evaluate() -> None:
 
 
 def test_every_pairwise_predicate_reaches_the_store_it_is_given() -> None:
-    # One store per call, so a predicate that drops the keyword leaves an empty
-    # one rather than riding on a sibling's entries.
-    a = ms('python_version >= "3.9" and sys_platform == "linux"')
-    b = ms('python_version >= "3.12"')
-    calls = (
-        lambda store: a.is_disjoint(b, store=store),
-        lambda store: a.is_subset(b, store=store),
-        lambda store: a.is_superset(b, store=store),
-        lambda store: a.equivalent(b, store=store),
-        lambda store: a.is_empty(store=store),
-        lambda store: a.is_full(store=store),
-    )
+    left = ms('python_version >= "3.9" and sys_platform == "linux"')
+    right = ms('python_version >= "3.12"')
 
-    for call in calls:
+    # Each method must write to its own store, even when the answer is false.
+    for compare in (
+        left.is_disjoint,
+        left.is_subset,
+        left.is_superset,
+        left.equivalent,
+    ):
         store = markersets.DecisionStore()
-        assert not call(store)
+        assert not compare(right, store=store)
+        assert store.decisions
+
+    for predicate in (left.is_empty, left.is_full):
+        store = markersets.DecisionStore()
+        assert not predicate(store=store)
         assert store.decisions
 
 

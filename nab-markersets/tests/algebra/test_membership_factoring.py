@@ -11,7 +11,8 @@ from packaging.markers import Marker
 from nab_markersets import markersets
 from nab_markersets._algebra import clauses as clause_forms
 from nab_markersets._algebra import formula, rendering, work
-from nab_markersets.errors import IntractableMarkerSet
+from nab_markersets._compat import override
+from nab_markersets.errors import IntractableMarkerSet, UnserializableMarkerSet
 from nab_markersets.markersets import MarkerSet, factor_membership_marker
 
 if TYPE_CHECKING:
@@ -108,6 +109,7 @@ def test_an_existing_work_budget_is_consumed() -> None:
     text = _one_hot("extras")
     with work.budget(1):
         assert factor_membership_marker(text) == text
+        assert work.meter.remaining is not None
         assert work.meter.remaining < 0
 
     assert work.meter.remaining is None
@@ -125,8 +127,12 @@ def test_an_existing_work_budget_is_consumed() -> None:
 def test_roundtrip_rejects_changed_or_expanded_clauses(
     monkeypatch: pytest.MonkeyPatch, rendered: str
 ) -> None:
-    monkeypatch.setattr(rendering, "serialize", lambda _node: rendered)
+    def serialize(_node: formula.Formula) -> str:
+        return rendered
+
+    monkeypatch.setattr(rendering, "serialize", serialize)
     text = _one_hot("dependency_groups")
+
     assert factor_membership_marker(text) == text
 
 
@@ -186,6 +192,7 @@ def test_dnf_product_refuses_before_reading_an_oversized_product(
     reads: list[int] = []
 
     class RecordedClauses(list[frozenset[formula.Atom]]):
+        @override
         def __iter__(self) -> Iterator[frozenset[formula.Atom]]:
             reads.append(len(self))
             return super().__iter__()
@@ -225,3 +232,35 @@ def test_dnf_literal_reference_boundary_is_inclusive() -> None:
     clauses = clause_forms.to_clauses(tree, 4, max_literal_references=8)
     assert len(clauses) == 4
     assert sum(map(len, clauses)) == 8
+
+
+def test_dnf_complements_obey_both_expansion_limits() -> None:
+    tree = formula.make_not(
+        formula.parse('("a" in extras and "b" in extras) or "c" in extras')
+    )
+
+    clauses = clause_forms.to_clauses(tree, 2, max_literal_references=4)
+
+    assert len(clauses) == 2
+    assert all(not atom.positive for clause in clauses for atom in clause)
+    assert [{atom.literal for atom in clause} for clause in clauses] == [
+        {"a", "c"},
+        {"b", "c"},
+    ]
+
+    with pytest.raises(IntractableMarkerSet, match="max_cells"):
+        clause_forms.to_clauses(tree, 1)
+    with pytest.raises(IntractableMarkerSet, match="literal references"):
+        clause_forms.to_clauses(tree, 2, max_literal_references=3)
+
+
+def test_dnf_complements_of_constants() -> None:
+    assert clause_forms.to_clauses(formula.NotNode(formula.TRUE), 1) == []
+    assert clause_forms.to_clauses(formula.NotNode(formula.FALSE), 1) == [frozenset()]
+
+
+def test_dnf_refuses_an_unrepresentable_complement() -> None:
+    tree = formula.make_not(formula.parse('python_version < "3.11"'))
+
+    with pytest.raises(UnserializableMarkerSet):
+        clause_forms.to_clauses(tree, 1)

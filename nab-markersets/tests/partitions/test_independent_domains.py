@@ -191,12 +191,14 @@ def test_comparison_borrows_and_consumes_outer_budget() -> None:
         assert row_operations.equivalent_within_rows(
             source, source, formula.TRUE, 100_000, max_work=0
         )
+        assert work.meter.remaining is not None
         assert 0 < work.meter.remaining < 10_000
     with work.budget(-1):
         with pytest.raises(engine.IntractableMarkerSet, match="max_work"):
             row_operations.equivalent_within_rows(
                 source, source, formula.FALSE, 100_000, max_work=10_000
             )
+        assert work.meter.remaining is not None
         assert work.meter.remaining < -1
 
 
@@ -213,6 +215,7 @@ def test_partial_attempt_does_not_reset_fallback_work(
         max_cells: int,
         store: engine.Memo,
     ) -> bool:
+        assert work.meter.remaining is not None
         remaining.append(work.meter.remaining)
         return original(left, rows, right, max_cells, store)
 
@@ -223,6 +226,7 @@ def test_partial_attempt_does_not_reset_fallback_work(
             source, source, formula.TRUE, 16, max_work=10_000
         )
         assert len(remaining) == 1
+        assert work.meter.remaining is not None
         assert 0 < work.meter.remaining <= remaining[0] < 10_000
 
 

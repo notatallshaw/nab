@@ -153,6 +153,7 @@ def test_buffer_refusal_preserves_the_remaining_work(
             )
             is None
         )
+        assert work.meter.remaining is not None
         assert 0 < work.meter.remaining <= 10_000
 
 
@@ -244,6 +245,7 @@ def test_cross_axis_cell_refusal_keeps_the_remaining_meter() -> None:
             )
             is None
         )
+        assert work.meter.remaining is not None
         assert 0 < work.meter.remaining < 10_000
 
 
