@@ -7,10 +7,11 @@ import errno
 import io
 import json
 import os
+import stat
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar, overload
 from unittest.mock import DEFAULT, patch
 
 import pytest
@@ -21,12 +22,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from contextlib import AbstractContextManager
     from types import TracebackType
-    from typing import IO, Concatenate, ParamSpec
+    from typing import IO, ParamSpec
 
     from typing_extensions import Self
 
     _FileOptions = ParamSpec("_FileOptions")
-    _FileName = TypeVar("_FileName")
     _FileResult = TypeVar("_FileResult")
 
 _Contents = TypeVar("_Contents", str, bytes)
@@ -36,7 +36,7 @@ class _CappedHandle(Generic[_Contents]):
     """A writable file handle that stops accepting content past a budget."""
 
     def __init__(self, handle: IO[_Contents], budget: int) -> None:
-        self._handle = handle
+        self._handle: IO[_Contents] = handle
         self._budget = budget
 
     def write(self, payload: _Contents) -> int:
@@ -68,17 +68,31 @@ class _CappedHandle(Generic[_Contents]):
         self._handle.close()
 
 
+if TYPE_CHECKING:
+    _OpenFile = IO[str] | IO[bytes]
+    _LimitedFile = _OpenFile | _CappedHandle[str] | _CappedHandle[bytes]
+
+
+# The same opener handles both modes. Each file keeps its own payload type.
+@overload
+def _cap_handle(handle: IO[str], budget: int) -> _CappedHandle[str]: ...
+@overload
+def _cap_handle(handle: IO[bytes], budget: int) -> _CappedHandle[bytes]: ...
+def _cap_handle(handle: IO[_Contents], budget: int) -> _CappedHandle[_Contents]:
+    return _CappedHandle(handle, budget)
+
+
 def _limited_open(
-    open_file: Callable[_FileOptions, IO[_Contents]], budget: int
-) -> Callable[_FileOptions, IO[_Contents] | _CappedHandle[_Contents]]:
+    open_file: Callable[_FileOptions, _OpenFile], budget: int
+) -> Callable[_FileOptions, _LimitedFile]:
     def limited(
         *args: _FileOptions.args, **kwargs: _FileOptions.kwargs
-    ) -> IO[_Contents] | _CappedHandle[_Contents]:
+    ) -> _LimitedFile:
         handle = open_file(*args, **kwargs)
         if not handle.writable():
             return handle
 
-        return _CappedHandle(handle, budget)
+        return _cap_handle(handle, budget)
 
     return limited
 
@@ -122,37 +136,64 @@ def _record_parses() -> Generator[list[str], None, None]:
         yield parsed
 
 
-def _denying(
+def _on_path(
     target: Path,
-    operation: Callable[Concatenate[_FileName, _FileOptions], _FileResult],
-) -> Callable[Concatenate[_FileName, _FileOptions], _FileResult]:
-    denied = os.fspath(target)
+    operation: Callable[_FileOptions, _FileResult],
+    result: _FileResult | None = None,
+) -> Callable[_FileOptions, _FileResult]:
+    """Return a fixed result or refuse access to one path, forwarding other calls."""
+    selected = os.fspath(target)
 
-    def checked(
-        path: _FileName, *args: _FileOptions.args, **kwargs: _FileOptions.kwargs
-    ) -> _FileResult:
-        if isinstance(path, (str, os.PathLike)) and os.fspath(path) == denied:
-            raise PermissionError(errno.EACCES, "Permission denied", denied)
+    def checked(*args: _FileOptions.args, **kwargs: _FileOptions.kwargs) -> _FileResult:
+        # os.stat accepts encoded paths and file descriptors as well as text.
+        path = args[0] if args else kwargs.get("path")
+        if (
+            not isinstance(path, (str, bytes, os.PathLike))
+            or os.fsdecode(path) != selected
+        ):
+            return operation(*args, **kwargs)
 
-        return operation(path, *args, **kwargs)
+        if result is None:
+            raise PermissionError(errno.EACCES, "Permission denied", selected)
+
+        return result
 
     return checked
 
 
 @contextmanager
+def _patch_stat(
+    target: Path, result: os.stat_result | None = None
+) -> Generator[None, None, None]:
+    # Python 3.10 binds os.stat inside pathlib at import time.
+    with (
+        patch.object(os, "stat", _on_path(target, os.stat, result)),
+        patch.object(Path, "stat", _on_path(target, Path.stat, result)),
+    ):
+        yield
+
+
+@contextmanager
 def _deny_open(target: Path) -> Generator[None, None, None]:
-    with patch.object(Path, "open", _denying(target, Path.open)):
+    with patch.object(Path, "open", _on_path(target, Path.open)):
         yield
 
 
 @contextmanager
 def _deny_access(target: Path) -> Generator[None, None, None]:
-    with (
-        patch.object(os, "stat", _denying(target, os.stat)),
-        patch.object(Path, "stat", _denying(target, Path.stat)),
-        _deny_open(target),
-    ):
+    with _patch_stat(target), _deny_open(target):
         yield
+
+
+def _as_fifo(target: Path) -> AbstractContextManager[None]:
+    fifo = os.stat_result((stat.S_IFIFO | 0o644, *([0] * 9)))
+    return _patch_stat(target, fifo)
+
+
+@pytest.fixture
+def as_fifo() -> Callable[[Path], AbstractContextManager[None]]:
+    """Report one path as a named pipe on platforms with or without os.mkfifo."""
+    return _as_fifo
 
 
 @pytest.fixture
@@ -175,11 +216,7 @@ def record_parses() -> Callable[[], AbstractContextManager[list[str]]]:
 
 @pytest.fixture
 def deny_access() -> Callable[[Path], AbstractContextManager[None]]:
-    """Make stat and open raise ``EACCES`` for one path on every platform.
-
-    Python 3.10 captures the stat function inside pathlib, so patch both
-    ``Path.stat`` and ``os.stat``.
-    """
+    """Make stat and open raise ``EACCES`` for one path on every platform."""
     return _deny_access
 
 
