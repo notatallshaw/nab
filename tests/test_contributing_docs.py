@@ -11,15 +11,22 @@ import itertools
 import shlex
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING
 
 import pytest
 import tomli
 from dependency_groups import DependencyGroupResolver
 from packaging.utils import canonicalize_name
 
+from nab_project.toml_io import load_path
+from nab_test_support.lockfiles import string, strings, table
+
 from ._markdown import commands
 from ._subprocess import run_python, unmeasured_subprocess_env
+from .tooling import hatch_environments
+
+if TYPE_CHECKING:
+    from nab_test_support.lockfiles import Table
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,7 +35,6 @@ CONTRIBUTOR_PAGES = (
     REPO_ROOT / "docs" / "contributor-guidelines.md",
 )
 PYPROJECT = REPO_ROOT / "pyproject.toml"
-HATCH_TOML = REPO_ROOT / "hatch.toml"
 
 _VENV = ".venv"
 _VENV_BIN = f"{_VENV}/bin/"
@@ -75,36 +81,30 @@ def _documented_pytest_arguments() -> set[tuple[str, ...]]:
 
 def _project_names(directory: Path) -> set[str]:
     """The distribution name and console scripts one project directory ships."""
-    project = tomli.loads((directory / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"
-    ]
-    return {canonicalize_name(project["name"]), *project.get("scripts", {})}
+    project = table(load_path(directory / "pyproject.toml"), "project")
+    scripts = table(project, "scripts") if "scripts" in project else {}
+    return {canonicalize_name(string(project, "name")), *scripts}
 
 
-def _hatch_envs() -> dict[str, Any]:
-    """The environments hatch.toml declares."""
-    return tomli.loads(HATCH_TOML.read_text(encoding="utf-8"))["envs"]
-
-
-def _default_env() -> dict[str, Any]:
-    """The environment docs/contributing.md runs its tools out of."""
-    envs = _hatch_envs()
+def _default_env() -> Table:
+    """The environment the contributor guide uses for local development."""
+    envs = hatch_environments()
     assert "default" in envs, "hatch.toml declares no default environment"
     return envs["default"]
 
 
 def _default_workspace_members() -> list[str]:
     """The member directories the default environment installs editable."""
-    members = _default_env().get("workspace", {}).get("members")
+    members = strings(table(_default_env(), "workspace"), "members")
     assert members, "hatch.toml's default environment names no workspace members"
-    return [str(member) for member in members]
+    return members
 
 
 def _default_dependency_groups() -> list[str]:
     """The dependency-groups the default environment syncs."""
-    groups = _default_env().get("dependency-groups")
+    groups = strings(_default_env(), "dependency-groups")
     assert groups, "hatch.toml's default environment names no dependency-groups"
-    return [str(group) for group in groups]
+    return groups
 
 
 def _installed_names() -> set[str]:
@@ -119,19 +119,21 @@ def _installed_names() -> set[str]:
     installed = _project_names(REPO_ROOT)
     for member in _default_workspace_members():
         installed |= _project_names(REPO_ROOT / member)
+
     resolver = DependencyGroupResolver(groups)
     for group in _default_dependency_groups():
         installed.update(canonicalize_name(req.name) for req in resolver.resolve(group))
     return installed
 
 
-def _pre_install_editables(env: dict[str, Any]) -> set[str]:
+def _pre_install_editables() -> set[str]:
     """The paths an environment installs editable ahead of hatch's own install."""
-    paths = set()
-    for command in env.get("pre-install-commands", []):
-        args = shlex.split(str(command))
-        paths.update(value for flag, value in itertools.pairwise(args) if flag == "-e")
-    return paths
+    return {
+        value
+        for command in strings(_default_env(), "pre-install-commands")
+        for flag, value in itertools.pairwise(shlex.split(command))
+        if flag == "-e"
+    }
 
 
 def _venv_tools() -> set[str]:
@@ -192,7 +194,7 @@ def test_documented_pytest_arguments_are_accepted() -> None:
 
 def test_development_environment_lives_where_the_page_runs_it() -> None:
     """The page runs tools by path, so hatch's default environment has to be `.venv`."""
-    assert _hatch_envs()["default"].get("path") == _VENV, (
+    assert _default_env().get("path") == _VENV, (
         f"contributing.md runs tools out of {_VENV_BIN}, which is not where "
         f"hatch.toml puts the default environment"
     )
@@ -202,9 +204,10 @@ def test_only_the_default_environment_is_the_check_out_venv() -> None:
     """Hatch environments inherit `path`, so every one but the default opts out."""
     sharing = sorted(
         name
-        for name, env in _hatch_envs().items()
+        for name, env in hatch_environments().items()
         if name != "default" and not env.get("detached") and env.get("template") != name
     )
+
     assert not sharing, (
         f"hatch environments {sharing} inherit the default environment's path, "
         f"so they would share {_VENV} with it"
@@ -217,7 +220,7 @@ def test_the_docs_environment_carries_no_project() -> None:
     Hatch installs `workspace.members` editable even under `skip-install`, so an
     environment that names members carries more than that lock does.
     """
-    envs = _hatch_envs()
+    envs = hatch_environments()
     assert "docs" in envs, "hatch.toml declares no docs environment"
 
     docs = envs["docs"]
@@ -236,18 +239,18 @@ def test_workspace_members_go_in_before_the_umbrella() -> None:
     The umbrella pins them to the unreleased version under development, so
     hatch's install resolves only once they are already there.
     """
-    editables = _pre_install_editables(_default_env())
+    editables = _pre_install_editables()
     installed = {path.removeprefix(_ROOT_PREFIX) for path in editables}
+
     assert installed == set(_default_workspace_members())
 
 
 def test_pre_install_paths_are_anchored_at_the_project_root() -> None:
     """Hatch runs a pre-install command wherever it was invoked, not at the root."""
     relative = sorted(
-        path
-        for path in _pre_install_editables(_default_env())
-        if not path.startswith(_ROOT_PREFIX)
+        path for path in _pre_install_editables() if not path.startswith(_ROOT_PREFIX)
     )
+
     assert not relative, (
         f"hatch.toml installs {relative} relative to the invocation directory, "
         f"so `hatch shell` fails from any subdirectory of the check-out"
@@ -271,13 +274,16 @@ def test_documented_venv_tools_are_installed() -> None:
 
 def test_documented_hatch_scripts_exist() -> None:
     """Each `hatch run <env>:<script>` the page prints names a script hatch.toml has."""
-    envs = _hatch_envs()
+    envs = hatch_environments()
     documented = _documented_hatch_scripts()
     assert documented, "contributing.md documents no hatch script"
 
-    missing = sorted(
-        f"{env}:{script}"
-        for env, script in documented
-        if script not in envs.get(env, {}).get("scripts", {})
-    )
+    available = {
+        (name, script)
+        for name, env in envs.items()
+        if "scripts" in env
+        for script in table(env, "scripts")
+    }
+    missing = sorted(f"{env}:{script}" for env, script in documented - available)
+
     assert not missing, f"contributing.md runs undeclared hatch scripts: {missing}"
