@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 from packaging.markers import Marker
@@ -47,11 +46,12 @@ def _index(
     )
 
 
-def _document(lock: LockInput, path: Path, *, rendered: bool) -> dict[str, Any]:
-    """Exercise both native models and the document emission path."""
+def _round_trip(lock: LockInput, path: Path, *, rendered: bool) -> Pylock:
+    """Read the native and rendered lock documents through the same public API."""
     if rendered:
-        return toml_io.loads(render_lock(lock, lock_dir=path))
-    return dict(build_pylock(lock, lock_dir=path).to_dict())
+        return Pylock.from_dict(toml_io.loads(render_lock(lock, lock_dir=path)))
+
+    return Pylock.from_dict(build_pylock(lock, lock_dir=path).to_dict())
 
 
 @pytest.mark.parametrize("rendered", [False, True])
@@ -90,34 +90,36 @@ def test_references_identify_each_emitted_child(
         locks[target.label] = TargetLock(
             target=target,
             pins={"parent": _index("parent"), "child": child},
-            dependencies={"parent": frozenset({"child"})},
+            dependencies={"parent": ("child",)},
         )
-    document = _document(LockInput(targets=locks), tmp_path, rendered=rendered)
-    parent = next(
-        package for package in document["packages"] if package["name"] == "parent"
+
+    lock = _round_trip(LockInput(targets=locks), tmp_path, rendered=rendered)
+    children = {
+        index: package
+        for index, package in enumerate(lock.packages)
+        if package.name == "child"
+    }
+    parent_index, parent = next(
+        (index, package)
+        for index, package in enumerate(lock.packages)
+        if package.name == "parent"
     )
-    assert len(parent["dependencies"]) == 2
-    for reference in parent["dependencies"]:
-        matches = [
-            package
-            for package in document["packages"]
-            if all(package.get(key) == value for key, value in reference.items())
-        ]
-        assert len(matches) == 1
-        assert reference["name"] == "child"
+
+    assert len(children) == 2
+    assert all(child.dependencies is None for child in children.values())
+    assert parent.dependencies is not None
+    assert len(parent.dependencies) == 2
+    for package in children.values():
         if kind in {"version", "archive"}:
-            assert set(reference) == {"name", "version"}
-        elif kind == "index":
-            assert set(reference) == {"name", "marker"}
+            reference = {"name": "child", "version": str(package.version)}
         else:
-            assert set(reference) == {"name", "marker"}
-    resolved = resolve_dependency_references(Pylock.from_dict(document))
-    assert sum(bool(children) for children in resolved.values()) == 1
-    assert all(
-        "dependencies" not in package
-        for package in document["packages"]
-        if package["name"] == "child"
-    )
+            reference = {"name": "child", "marker": str(package.marker)}
+        assert reference in parent.dependencies
+
+    assert resolve_dependency_references(lock) == {
+        parent_index: frozenset(children),
+        **dict.fromkeys(children, frozenset()),
+    }
 
 
 @pytest.mark.parametrize("rendered", [False, True])
@@ -139,18 +141,18 @@ def test_parent_references_only_children_it_reached(
                     "child": _index("child", "1"),
                     "unique": _index("unique"),
                 },
-                dependencies={"parent": frozenset({"child", "unique"})},
+                dependencies={"parent": ("child", "unique")},
             ),
             second.label: TargetLock(
                 target=second, pins={"child": _index("child", "2")}
             ),
         }
     )
-    document = _document(lock, tmp_path, rendered=rendered)
-    parent = next(
-        package for package in document["packages"] if package["name"] == "parent"
-    )
-    assert parent["dependencies"] == [
+
+    actual = _round_trip(lock, tmp_path, rendered=rendered)
+    parent = next(package for package in actual.packages if package.name == "parent")
+
+    assert parent.dependencies == [
         {"name": "child", "version": "1"},
         {"name": "unique"},
     ]
@@ -163,7 +165,7 @@ def test_unresolved_dependency_reference_is_refused(tmp_path: Path) -> None:
             target.label: TargetLock(
                 target=target,
                 pins={"parent": _index("parent")},
-                dependencies={"parent": frozenset({"missing"})},
+                dependencies={"parent": ("missing",)},
             )
         }
     )
@@ -180,7 +182,7 @@ def _one_parent_lock(tmp_path: Path) -> Pylock:
                 target.label: TargetLock(
                     target=target,
                     pins={"parent": _index("parent"), "child": _index("child")},
-                    dependencies={"parent": frozenset({"child"})},
+                    dependencies={"parent": ("child",)},
                 )
             }
         ),
@@ -207,7 +209,10 @@ def test_identity_references_do_not_serialize_the_lock(
         raise AssertionError("resolving an identity reference serialized the lock")
 
     monkeypatch.setattr(Pylock, "to_dict", refuse_serialization)
-    by_name = {package.name: index for index, package in enumerate(packages)}
+    by_name: dict[str, int] = {
+        package.name: index for index, package in enumerate(packages)
+    }
+
     assert resolve_dependency_references(qualified) == {
         by_name["parent"]: frozenset({by_name["child"]}),
         by_name["child"]: frozenset(),
@@ -222,7 +227,10 @@ def test_package_name_subclass_matches_the_serialized_name(tmp_path: Path) -> No
     child = next(row for row in document["packages"] if row["name"] == "child")
     child["name"] = Name("child")
     lock = Pylock.from_dict(document)
-    by_name = {package.name: index for index, package in enumerate(lock.packages)}
+    by_name: dict[str, int] = {
+        package.name: index for index, package in enumerate(lock.packages)
+    }
+
     assert resolve_dependency_references(lock)[by_name["parent"]] == {by_name["child"]}
 
 
@@ -287,7 +295,7 @@ def test_reference_validation_rejects_ambiguous_identities(tmp_path: Path) -> No
         locks[target.label] = TargetLock(
             target=target,
             pins={"parent": _index("parent"), "child": _index("child", version)},
-            dependencies={"parent": frozenset({"child"})},
+            dependencies={"parent": ("child",)},
         )
     lock = build_pylock(LockInput(targets=locks), lock_dir=tmp_path)
     packages = [
@@ -325,7 +333,7 @@ def test_reference_validation_accepts_partial_source_tables(
                 target.label: TargetLock(
                     target=target,
                     pins={"parent": _index("parent"), "child": child},
-                    dependencies={"parent": frozenset({"child"})},
+                    dependencies={"parent": ("child",)},
                 )
             }
         ),
