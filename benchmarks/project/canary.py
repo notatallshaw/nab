@@ -617,7 +617,11 @@ def _prepare_canary_execution(
     resolution_override: ResolutionStrategy | None,
     host: BenchmarkHost | None,
 ) -> PreparedRun | str:
-    """Prepare a canary on the same host for every repeat."""
+    """Prepare one canary for every repeat, or return the reason to skip it."""
+    reason = parse_unsupported_reason(scenario_name, scenario)
+    if reason is not None:
+        return reason
+
     return prepare_for_host(
         scenario_name, scenario, resolution_override, host, WALL_TIMEOUT_S
     )
@@ -657,10 +661,6 @@ def median_run(
     host: BenchmarkHost | None = None,
 ) -> tuple[list[CanaryRun], dict[str, str | float]]:
     """Prepare the target once and report every run, including failures."""
-    reason = parse_unsupported_reason(scenario_name, scenario)
-    if reason is not None:
-        return [], {"skipped": reason}
-
     preparation = _prepare_canary_execution(
         scenario,
         scenario_name=scenario_name,

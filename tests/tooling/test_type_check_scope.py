@@ -20,6 +20,7 @@ def test_checker_settings_cover_every_shipped_tree() -> None:
         "nab-index/tests",
         "nab-markersets/tests",
         "nab-resolver/tests",
+        "nab-project/tests/benchmark",
     }
     assert set(TOOLS["pyrefly"]["project-includes"]) >= CHECKED_TREES
     assert set(TOOLS["mypy"]["mypy_path"]) >= TREES
