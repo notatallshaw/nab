@@ -292,11 +292,6 @@ def _first(fields: Mapping[str, list[str]], name: str) -> str | None:
     return values[0] if values else None
 
 
-def _is_field_name(raw: str) -> bool:
-    """Report whether ``raw`` uses only the characters a field name may hold."""
-    return raw.isascii() and raw.isprintable() and " " not in raw
-
-
 # A line ending closes a header only when the line under it is not a fold, so
 # splitting on these leaves every folded value whole inside one logical line.
 _LOGICAL_LINE = re.compile(r"\n(?![ \t])")
@@ -342,19 +337,10 @@ def _read_header_fields(text: str) -> dict[str, list[str]]:
     interpreter.
     """
     fields: dict[str, list[str]] = {}
-    name = ""
-    value = ""
+
     for line in _logical_line_boundary(text).split(text):
-        first = line[:1]
-        # A fold can only open the first logical line, where no field is open.
-        if first in {" ", "\t"}:
-            continue
-
-        if name:
-            fields.setdefault(name, []).append(value)
-            name = ""
-
-        if first == "F" and line.startswith("From "):
+        # Continuations are already part of a field unless the file starts with one.
+        if line.startswith((" ", "\t", "From ")):
             continue
 
         colon = line.find(":")
@@ -362,19 +348,17 @@ def _read_header_fields(text: str) -> dict[str, list[str]]:
             break
 
         raw_name = line[:colon]
-        candidate = raw_name.lower()
-
-        # The set lookup can precede the validity test: U+212A is the only
-        # character _is_field_name rejects that lowercases into ASCII, and no
-        # _READ_FIELDS name holds the "k" it becomes.
-        if candidate in _READ_FIELDS:
-            name = candidate
-            value = line[colon + 1 :].lstrip(" \t\r\n").rstrip("\r\n")
-        elif not _is_field_name(raw_name):
+        # Lowercasing can turn a non-ASCII character into an ASCII letter.
+        if not raw_name.isascii():
             break
 
-    if name:
-        fields.setdefault(name, []).append(value)
+        name = raw_name.lower()
+        if name in _READ_FIELDS:
+            value = line[colon + 1 :].lstrip(" \t\r\n").rstrip("\r\n")
+            fields.setdefault(name, []).append(value)
+        elif not raw_name.isprintable() or " " in raw_name:
+            break
+
     return fields
 
 

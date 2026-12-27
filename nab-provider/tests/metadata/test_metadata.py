@@ -589,9 +589,15 @@ class TestReadHeaderFields:
             "name": ["foo"]
         }
 
-    def test_no_read_field_name_contains_k(self) -> None:
-        """A ``k`` in a read field would let U+212A reach the lookup as that field."""
-        assert not any("k" in name for name in _READ_FIELDS)
+    def test_non_ascii_name_cannot_match_a_known_field(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "nab_provider.metadata._READ_FIELDS", _READ_FIELDS | {"keywords"}
+        )
+        text = "Keywords: first\n\u212aeywords: second\nVersion: 1.0\n"
+
+        assert _read_header_fields(text) == {"keywords": ["first"]}
 
     def test_field_with_an_empty_name_is_skipped(self) -> None:
         """A line starting with a colon has no name, and the headers continue."""
