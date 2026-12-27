@@ -20,7 +20,6 @@ Run it against a release tag::
 from __future__ import annotations
 
 import argparse
-import hashlib
 import http.client
 import json
 import re
@@ -48,7 +47,7 @@ _HTTP_NOT_FOUND = 404
 # Total wall-clock a run spends waiting for CDN propagation, shared across every
 # file. A real failure never consumes it; it fails immediately.
 RETRY_BUDGET_SECONDS = 600.0
-_Result = TypeVar("_Result")
+_CheckResult = TypeVar("_CheckResult")
 
 
 class VerificationError(Exception):
@@ -135,15 +134,6 @@ def _verify_attestation(filename: str, repository: str) -> None:
     raise VerificationError(msg)
 
 
-def _local_sha256(path: Path) -> str:
-    """Return the sha256 of a local file, read in chunks."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _find_local(dist_dir: Path, filename: str) -> Path:
     """Require one local artifact when comparing built and published files."""
     matches = [path for path in dist_dir.rglob(filename) if path.is_file()]
@@ -178,7 +168,7 @@ class _Verification:
 
         return files[filename]
 
-    def _retry(self, filename: str, check: Callable[[], _Result]) -> _Result:
+    def _retry(self, filename: str, check: Callable[[], _CheckResult]) -> _CheckResult:
         delay = 15.0
         attempt = 0
         while True:
@@ -208,7 +198,12 @@ class _Verification:
         published = self._retry(
             filename, partial(self.published_sha256, package, filename)
         )
-        built = _local_sha256(local)
+        try:
+            built = build_dists.archive_sha256(local)
+        except OSError as error:
+            msg = f"Could not read {filename} ({error})"
+            raise VerificationError(msg) from error
+
         if built != published:
             msg = (
                 f"{filename}: published bytes differ from built bytes "

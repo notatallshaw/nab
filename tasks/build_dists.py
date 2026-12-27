@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import email
 import hashlib
+import io
 import os
 import shutil
 import subprocess
@@ -134,12 +135,19 @@ def _archives(root: Path) -> list[Path]:
     )
 
 
+def archive_sha256(path: Path) -> str:
+    """Hash an archive without loading it all into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(io.DEFAULT_BUFFER_SIZE):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+
 def _artifact_hashes(root: Path) -> dict[Path, str]:
     """Map each archive's path relative to the build directory to its SHA-256."""
-    return {
-        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in _archives(root)
-    }
+    return {path.relative_to(root): archive_sha256(path) for path in _archives(root)}
 
 
 def _verify_reproducible(dist: Path, source_date_epoch: str) -> None:

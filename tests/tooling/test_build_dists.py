@@ -468,6 +468,19 @@ def test_invalid_published_digest_never_waits(
 
 
 @pytest.mark.usefixtures("attestations")
+def test_release_reports_a_missing_download_after_preflight(
+    verification: published._Verification, tmp_path: Path
+) -> None:
+    filename = "nab-0.0.3.tar.gz"
+    verification.digests["nab"] = {filename: hashlib.sha256(b"built").hexdigest()}
+
+    with pytest.raises(published.VerificationError) as failure:
+        verification.check_file("nab", filename, tmp_path / filename)
+
+    assert isinstance(failure.value.__cause__, FileNotFoundError)
+
+
+@pytest.mark.usefixtures("attestations")
 def test_pending_json_still_obeys_the_shared_deadline(
     verification: published._Verification,
     tmp_path: Path,
