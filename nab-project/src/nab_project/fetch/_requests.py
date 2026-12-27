@@ -112,7 +112,12 @@ class SdistArchive(_IndexedDistribution):
     operation = "sdist-archive"
 
 
-VersionedRequest = (
-    SidecarMetadata | RangeMetadata | SdistMetadata | SdistArchive | DirectArchive
-)
-FetchRequest = Listing | VersionedRequest
+if TYPE_CHECKING:
+    VersionedRequest = (
+        SidecarMetadata | RangeMetadata | SdistMetadata | SdistArchive | DirectArchive
+    )
+    FetchRequest = Listing | VersionedRequest
+    # Only sidecar reads are submitted in batches.
+    Submission = FetchRequest | list[SidecarMetadata]
+    # None asks the fetcher to finish outstanding requests and stop.
+    QueueItem = Submission | None

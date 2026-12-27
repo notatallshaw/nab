@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from nab_index.cache import BuildWheelCache
+from nab_project._compat import override
 from nab_project.download import (
     DownloadEntry,
     DownloadError,
@@ -855,6 +856,7 @@ def test_download_from_a_running_event_loop(tmp_path: Path) -> None:
     request_id: ContextVar[str] = ContextVar("request_id")
 
     class Transport(_FakeTransport):
+        @override
         async def get(
             self, url: str, *, headers: dict[str, str] | None = None
         ) -> _FakeResponse:

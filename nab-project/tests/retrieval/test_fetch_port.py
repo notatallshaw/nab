@@ -6,6 +6,7 @@ import ast
 import inspect
 import threading
 from collections.abc import Callable, Sequence
+from operator import methodcaller
 from pathlib import Path
 
 import pytest
@@ -434,19 +435,19 @@ class TestFakeSatisfiesThePort:
         assert isinstance(make_coordinator(), FetchPort)
 
     def test_a_name_the_port_does_not_have_raises(self) -> None:
-        """A mock answers a name nobody defined; a class does not."""
+        """A misspelled method must fail even when called by name."""
         port = make_coordinator()
+
         with pytest.raises(AttributeError):
-            port.request_listings("pkg")  # type: ignore[attr-defined]
+            methodcaller("request_listings", "pkg")(port)
 
     def test_an_archive_request_needs_its_arguments(self) -> None:
         """A request that stores bytes must refuse a call that omits them."""
         port = make_coordinator()
 
-        with pytest.raises(TypeError):
-            port.request_sdist_archive("pkg")  # type: ignore[call-arg]
-        with pytest.raises(TypeError):
-            port.request_direct_archive("pkg")  # type: ignore[call-arg]
+        for name in ("request_sdist_archive", "request_direct_archive"):
+            with pytest.raises(TypeError):
+                methodcaller(name, "pkg")(port)
 
     def test_a_request_hands_back_a_waitable(self) -> None:
         assert isinstance(make_coordinator().request_listing("pkg"), Waitable)
@@ -483,19 +484,19 @@ class TestFakeCallRecord:
 
         assert not port.calls_to("request_listing")
 
-    def test_reset_keeps_the_overrides(self) -> None:
-        """A test installs an override, then resets so it counts only later calls."""
+    @pytest.mark.parametrize("reset", [False, True])
+    def test_an_override_replaces_the_answer_and_is_still_recorded(
+        self, *, reset: bool
+    ) -> None:
         port = make_coordinator()
         served = threading.Event()
-        port.override("request_listing", lambda _package, _speculative: served)
-        port.reset()
 
-        assert port.request_listing("a") is served
+        def listing(_package: str, _speculative: bool) -> threading.Event:
+            return served
 
-    def test_an_override_replaces_the_answer_and_is_still_recorded(self) -> None:
-        port = make_coordinator()
-        served = threading.Event()
-        port.override("request_listing", lambda _package, _speculative: served)
+        port.override("request_listing", listing)
+        if reset:
+            port.reset()
 
         assert port.request_listing("a") is served
         assert port.calls_to("request_listing") == [("a", False)]
@@ -505,5 +506,7 @@ class TestFakeCallRecord:
             make_coordinator().calls_to("request_listings")
 
     def test_overriding_a_name_that_is_not_a_request_raises(self) -> None:
+        port = make_coordinator()
+
         with pytest.raises(KeyError, match="not a fetch request"):
-            make_coordinator().override("request_listings", threading.Event)
+            methodcaller("override", "request_listings", threading.Event)(port)
