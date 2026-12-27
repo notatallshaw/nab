@@ -11,6 +11,7 @@ from nab.cli import run
 from nab_project import toml_io
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
+from ._lockfile import table, tables
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,12 +60,12 @@ def test_member_extra_uses_real_checkout_version(
 
     assert run(args) == 0
     lock = toml_io.load_path(checkout.with_name("uv.lock"))
-    packages = {p["name"]: p for p in lock["package"]}
+    packages = {p["name"]: p for p in tables(lock, "package")}
     google = packages["google-provider"]
     assert google["version"] == "23.0"
     assert google["source"] == {"editable": "google"}
     assert "leaf" in packages
-    assert packages["sql"]["optional-dependencies"]["google"] == [
+    assert table(packages["sql"], "optional-dependencies")["google"] == [
         {"name": "google-provider", "extra": ["feature"]}
     ]
     assert run((*args, "--locked")) == 0

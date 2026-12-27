@@ -7,6 +7,7 @@ import hashlib
 import io
 import tarfile
 from contextlib import nullcontext
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from nab_provider.testing import FakeFetchPort, make_metadata
 
 from ._http_server import serve_directory
 from ._local_artifacts import make_wheel_archive, publish_artifacts
+from ._lockfile import command_line, nab_settings, pins, strings, table, tables
 from .lock_registry import Registry
 
 
@@ -93,9 +95,9 @@ def test_plan_defaults_to_its_project_directory_and_checks_without_fetching(
     output = named.project.with_name("pylock.dev.toml")
     saved = output.read_bytes()
     doc = toml_io.load_path(output)
-    assert {p["name"]: p["version"] for p in doc["packages"]} == {"a": "1", "b": "1"}
-    assert doc["tool"]["nab"]["input-path"] == str(named.project)
-    assert "--plan" in doc["tool"]["nab"]["command-line"]
+    assert pins(doc) == {"a": "1", "b": "1"}
+    assert nab_settings(doc)["input-path"] == str(named.project)
+    assert "--plan" in command_line(doc)
     assert not list(named.project.parent.glob(".nab-lock-*.toml"))
 
     coordinator_count = len(named.coordinators)
@@ -126,9 +128,10 @@ def test_all_plans_keep_build_inputs_separate_and_reuse_relative_cutoff(
         file.write('[tool.nab.plans.build.settings]\nuploaded-prior-to="P7D"\n')
     assert command(named, "--all-plans") == 0
     build = toml_io.load_path(named.project.with_name("pylock.build.toml"))
-    assert [p["name"] for p in build["packages"]] == ["b"]
-    assert "--plan" in build["tool"]["nab"]["command-line"]
-    assert "--all-plans" not in build["tool"]["nab"]["command-line"]
+    assert [p["name"] for p in tables(build, "packages")] == ["b"]
+    arguments = command_line(build)
+    assert "--plan" in arguments
+    assert "--all-plans" not in arguments
     assert command(named, "--all-plans", "--locked") == 0
     assert command(named, "--plan", "dev", "--reproduce") == 0
 
@@ -144,8 +147,9 @@ def test_project_policy_and_cli_table_subflags_keep_their_precedence(
         )
     assert command(named, "--plan", "dev", "--project-environment-python", "3.13") == 0
     doc = toml_io.load_path(named.project.with_name("pylock.dev.toml"))
-    assert any('python_version == "3.13"' in env for env in doc["environments"])
-    assert any('sys_platform == "linux"' in env for env in doc["environments"])
+    environments = strings(doc, "environments")
+    assert any('python_version == "3.13"' in env for env in environments)
+    assert any('sys_platform == "linux"' in env for env in environments)
 
 
 @pytest.mark.parametrize(
@@ -402,7 +406,7 @@ def test_invalid_later_plan_preserves_existing_locks(
     assert problem in message
 
     assert command(named, "--plan", "dev") == 0
-    assert {p["version"] for p in toml_io.load_path(lock)["packages"]} == {"2"}
+    assert {p["version"] for p in tables(toml_io.load_path(lock), "packages")} == {"2"}
 
 
 def test_batch_output_collisions_fail_before_writing(named: Registry) -> None:
@@ -436,12 +440,12 @@ def test_plain_group_selection_ignores_foreign_inputs(
 
 
 def test_named_lock_rejects_an_override_before_replacing_the_file(
-    named: Registry, monkeypatch: pytest.MonkeyPatch
+    named: Registry,
 ) -> None:
     assert command(named, "--plan", "dev") == 0
     assert command(named, "--plan", "dev", "--groups", "release") == 1
     document = toml_io.load_path(named.project.with_name("pylock.dev.toml"))
-    assert [p["name"] for p in document["packages"]] == ["a", "b"]
+    assert [p["name"] for p in tables(document, "packages")] == ["a", "b"]
 
 
 def test_plan_with_an_explicit_output_and_requirements_format(
@@ -496,7 +500,7 @@ def test_batch_provenance_replays_each_individual_plan(
 ) -> None:
     assert command(named, "--all-plans") == 0
     build = toml_io.load_path(named.project.with_name("pylock.build.toml"))
-    arguments = build["tool"]["nab"]["command-line"]
+    arguments = command_line(build)
     assert arguments[arguments.index("--plan") + 1] == "build"
 
 
@@ -509,17 +513,12 @@ def test_plan_records_and_replays_the_selected_upgrade(named: Registry) -> None:
 
     output = named.project.with_name("pylock.dev.toml")
     document = toml_io.load_path(output)
-    assert {p["name"]: p["version"] for p in document["packages"]} == {
-        "a": "2",
-        "b": "1",
-    }
+    assert pins(document) == {"a": "2", "b": "1"}
+
     named.declarations["a"]["3"] = ("b>=1",)
-    assert run(tuple(document["tool"]["nab"]["command-line"][1:])) == 0
+    assert run(tuple(command_line(document)[1:])) == 0
     document = toml_io.load_path(output)
-    assert {p["name"]: p["version"] for p in document["packages"]} == {
-        "a": "3",
-        "b": "1",
-    }
+    assert pins(document) == {"a": "3", "b": "1"}
 
 
 @pytest.mark.parametrize("output", ['"-"', "3"])
@@ -556,7 +555,7 @@ def test_feature_plans_record_and_validate_separate_extra_selections(
     for name, dependency in [("http", "httpx"), ("cli", "rich")]:
         document = toml_io.load_path(features.project.with_name(f"pylock.{name}.toml"))
         assert not document.get("extras")
-        assert {package["name"] for package in document["packages"]} == {
+        assert {package["name"] for package in tables(document, "packages")} == {
             "runtime",
             dependency,
         }
@@ -575,7 +574,10 @@ def test_user_selection_defaults_do_not_change_a_named_recipe(
     assert command(features, "--plan", "http") == 0
     document = toml_io.load_path(features.project.with_name("pylock.http.toml"))
     assert not document.get("extras")
-    assert {package["name"] for package in document["packages"]} == {"runtime", "httpx"}
+    assert {package["name"] for package in tables(document, "packages")} == {
+        "runtime",
+        "httpx",
+    }
 
 
 @pytest.mark.parametrize(
@@ -608,7 +610,7 @@ def test_a_shared_docs_group_works_without_runtime_or_backend_metadata(
         )
     assert command(named, "--plan", "docs") == 0
     document = toml_io.load_path(named.project.with_name("pylock.docs.toml"))
-    assert [package["name"] for package in document["packages"]] == ["sphinx"]
+    assert [package["name"] for package in tables(document, "packages")] == ["sphinx"]
     assert command(named, "--plan", "docs", "--locked") == 0
 
 
@@ -626,13 +628,13 @@ def test_plain_requirements_can_supply_a_group_without_a_source_project(
         )
     assert command(named, "--plan", "tools") == 0
     document = toml_io.load_path(named.project.with_name("pylock.tools.toml"))
-    assert [package["name"] for package in document["packages"]] == ["rich"]
+    assert [package["name"] for package in tables(document, "packages")] == ["rich"]
     assert command(named, "--plan", "tools", "--locked") == 0
 
 
 def test_plan_names_in_nab_toml_select_the_same_cli_plan(features: Registry) -> None:
     document = toml_io.load_path(features.project)
-    plans = document["tool"]["nab"].pop("plans")
+    plans = nab_settings(document).pop("plans")
     features.project.write_text(toml_writer.dumps(document))
     config = features.project.with_name("nab.toml")
     config.write_text(toml_writer.dumps({"plans": plans}))
@@ -640,7 +642,10 @@ def test_plan_names_in_nab_toml_select_the_same_cli_plan(features: Registry) -> 
     assert command(features, "--plan", "http") == 0
     output = toml_io.load_path(features.project.with_name("pylock.http.toml"))
     assert not output.get("extras")
-    assert {package["name"] for package in output["packages"]} == {"runtime", "httpx"}
+    assert {package["name"] for package in tables(output, "packages")} == {
+        "runtime",
+        "httpx",
+    }
     assert command(features, "--plan", "http", "--locked") == 0
 
 
@@ -650,14 +655,15 @@ def test_tool_plan_can_exclude_application_runtime(
 ) -> None:
     document = toml_io.load_path(named.project)
     if dynamic:
-        document["project"]["dynamic"] = ["dependencies"]
+        table(document, "project")["dynamic"] = ["dependencies"]
     else:
-        document["project"]["dependencies"] = ["unavailable-runtime"]
-    document["tool"]["nab"]["plans"]["dev"]["dependencies"] = False
+        table(document, "project")["dependencies"] = ["unavailable-runtime"]
+    nab_settings(document, "plans", "dev")["dependencies"] = False
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "dev") == 0
     lock = toml_io.load_path(named.project.with_name("pylock.dev.toml"))
-    assert {p["name"] for p in lock["packages"]} == {"a", "b"}
+    assert {p["name"] for p in tables(lock, "packages")} == {"a", "b"}
     assert command(named, "--plan", "dev", "--locked") == 0
 
 
@@ -667,12 +673,13 @@ def test_build_plan_can_explicitly_select_runtime(
 ) -> None:
     document = toml_io.load_path(named.project)
     named.declarations["runtime"] = {"1": ()}
-    document["project"]["dependencies"] = ["runtime"]
-    document["tool"]["nab"]["plans"]["build"]["dependencies"] = dependencies
+    table(document, "project")["dependencies"] = ["runtime"]
+    nab_settings(document, "plans", "build")["dependencies"] = dependencies
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "build") == 0
     lock = toml_io.load_path(named.project.with_name("pylock.build.toml"))
-    assert {p["name"] for p in lock["packages"]} == (
+    assert {p["name"] for p in tables(lock, "packages")} == (
         {"b", "runtime"} if dependencies else {"b"}
     )
     assert command(named, "--plan", "build", "--locked") == 0
@@ -680,8 +687,9 @@ def test_build_plan_can_explicitly_select_runtime(
 
 def test_invalid_runtime_selection_is_rejected(named: Registry) -> None:
     document = toml_io.load_path(named.project)
-    document["tool"]["nab"]["plans"]["dev"]["dependencies"] = "false"
+    nab_settings(document, "plans", "dev")["dependencies"] = "false"
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "dev") == 1
     assert not named.coordinators
 
@@ -689,12 +697,13 @@ def test_invalid_runtime_selection_is_rejected(named: Registry) -> None:
 def test_separate_plans_lock_incompatible_tool_environments(named: Registry) -> None:
     document = toml_io.load_path(named.project)
     named.declarations = {"a": {"1": ("b==1",)}, "b": {"1": (), "2": ()}}
-    document["dependency-groups"]["release"] = ["b==2"]
-    document["tool"]["nab"]["plans"] = {
+    table(document, "dependency-groups")["release"] = ["b==2"]
+    nab_settings(document)["plans"] = {
         "test": {"groups": ["test"], "dependencies": False},
         "release": {"groups": ["release"], "dependencies": False},
     }
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--all-plans") == 0
     for plan, expected in [("test", {"a": "1", "b": "1"}), ("release", {"b": "2"})]:
         lock = Pylock.from_dict(
@@ -713,10 +722,10 @@ def test_tool_plan_ignores_default_groups_and_detects_runtime_selection_changes(
         "tool": {"1": ()},
         "bootstrap": {"1": ()},
     }
-    document["project"]["dependencies"] = ["runtime"]
+    table(document, "project")["dependencies"] = ["runtime"]
     document["dependency-groups"] = {"lint": ["tool"], "bootstrap": ["bootstrap"]}
-    document["tool"]["nab"]["default-groups"] = ["bootstrap"]
-    document["tool"]["nab"]["plans"]["dev"] = {
+    nab_settings(document)["default-groups"] = ["bootstrap"]
+    nab_settings(document, "plans")["dev"] = {
         "groups": ["lint"],
         "dependencies": False,
     }
@@ -725,17 +734,18 @@ def test_tool_plan_ignores_default_groups_and_detects_runtime_selection_changes(
     assert command(named, "--plan", "dev") == 0
     output = named.project.with_name("pylock.dev.toml")
     saved = output.read_bytes()
-    assert {p["name"] for p in toml_io.load_path(output)["packages"]} == {
+    assert {p["name"] for p in tables(toml_io.load_path(output), "packages")} == {
         "tool",
     }
     assert command(named, "--plan", "dev", "--locked") == 0
 
-    document["tool"]["nab"]["plans"]["dev"]["dependencies"] = True
+    nab_settings(document, "plans", "dev")["dependencies"] = True
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "dev", "--locked") == 1
     assert output.read_bytes() == saved
     assert command(named, "--plan", "dev") == 0
-    assert {p["name"] for p in toml_io.load_path(output)["packages"]} == {
+    assert {p["name"] for p in tables(toml_io.load_path(output), "packages")} == {
         "tool",
         "runtime",
     }
@@ -756,13 +766,16 @@ def test_complete_plan_refuses_declared_alternatives_before_resolving(
     named: Registry,
 ) -> None:
     document = toml_io.load_path(named.project)
-    document["tool"]["nab"]["conflicts"] = [[{"group": "test"}, {"group": "release"}]]
-    document["tool"]["nab"]["plans"]["dev"]["groups"] = ["test", "release"]
+    nab_settings(document)["conflicts"] = [[{"group": "test"}, {"group": "release"}]]
+    nab_settings(document, "plans", "dev")["groups"] = ["test", "release"]
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "dev") == 1
     assert not named.coordinators
-    document["tool"]["nab"]["plans"]["dev"]["groups"] = ["test"]
+
+    nab_settings(document, "plans", "dev")["groups"] = ["test"]
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "dev") == 0
     lock = Pylock.from_dict(
         toml_io.load_path(named.project.with_name("pylock.dev.toml"))
@@ -774,11 +787,12 @@ def test_complete_feature_plan_binds_extra_markers_for_default_install(
     features: Registry,
 ) -> None:
     document = toml_io.load_path(features.project)
-    document["project"]["optional-dependencies"]["http"] = [
+    table(document, "project", "optional-dependencies")["http"] = [
         "httpx; extra == 'http'",
         "missing; extra == 'other'",
     ]
     features.project.write_text(toml_writer.dumps(document))
+
     assert command(features, "--plan", "http") == 0
     lock = Pylock.from_dict(
         toml_io.load_path(features.project.with_name("pylock.http.toml"))
@@ -792,10 +806,11 @@ def test_named_plan_selects_its_own_build_roots(
 ) -> None:
     document = toml_io.load_path(named.project)
     named.declarations["runtime"] = {"1": ()}
-    document["project"]["dependencies"] = ["runtime"]
-    document["dependency-groups"]["test"] = []
-    document["tool"]["nab"].update({"base-group": "runtime", "build-group": "backend"})
+    table(document, "project")["dependencies"] = ["runtime"]
+    table(document, "dependency-groups")["test"] = []
+    nab_settings(document).update({"base-group": "runtime", "build-group": "backend"})
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "dev") == 0
     lock = Pylock.from_dict(
         toml_io.load_path(named.project.with_name("pylock.dev.toml"))
@@ -811,7 +826,7 @@ def test_named_plan_refuses_partial_extras_but_still_locks_runtime(
     output = features.project.with_name("pylock.http.toml")
     saved = output.read_bytes()
     document = toml_io.load_path(features.project)
-    document["project"]["dynamic"] = ["optional-dependencies"]
+    table(document, "project")["dynamic"] = ["optional-dependencies"]
     features.project.write_text(toml_writer.dumps(document))
 
     assert command(features, "--plan", "http", "--locked") == 1
@@ -820,10 +835,13 @@ def test_named_plan_refuses_partial_extras_but_still_locks_runtime(
     assert command(features, "--plan", "http") == 1
     assert output.read_bytes() == saved
 
-    del document["tool"]["nab"]["plans"]["http"]["extras"]
+    del nab_settings(document, "plans", "http")["extras"]
     features.project.write_text(toml_writer.dumps(document))
+
     assert command(features, "--plan", "http") == 0
-    assert {pkg["name"] for pkg in toml_io.load_path(output)["packages"]} == {"runtime"}
+    assert {pkg["name"] for pkg in tables(toml_io.load_path(output), "packages")} == {
+        "runtime"
+    }
 
 
 @pytest.mark.parametrize("build", [False, True])
@@ -831,13 +849,15 @@ def test_complete_plan_selects_extras_independently_of_runtime(
     features: Registry, *, build: bool
 ) -> None:
     document = toml_io.load_path(features.project)
-    document["project"].pop("dependencies")
-    document["project"]["dynamic"] = ["dependencies"]
+    project = table(document, "project")
+    del project["dependencies"]
+    project["dynamic"] = ["dependencies"]
     document["build-system"] = {"requires": ["rich"]}
-    document["tool"]["nab"]["plans"]["http"].update(
+    nab_settings(document, "plans", "http").update(
         {"dependencies": False, "build-requirements": build}
     )
     features.project.write_text(toml_writer.dumps(document))
+
     assert command(features, "--plan", "http") == 0
     lock = Pylock.from_dict(
         toml_io.load_path(features.project.with_name("pylock.http.toml"))
@@ -901,7 +921,7 @@ def test_project_lock_plan_default_name_and_stdout(
     assert command(named, "--plan", "build") == 0
     output = named.project.with_name(f"build.{format_name}.lock")
     document = toml_io.load_path(output)
-    assert {p["name"] for p in document["package"]} == (
+    assert {p["name"] for p in tables(document, "package")} == (
         {"app", "b"} if format_name == "uv" else {"b"}
     )
     capsys.readouterr()
@@ -909,9 +929,9 @@ def test_project_lock_plan_default_name_and_stdout(
     assert command(named, "--plan", "build", "--output", "-") == 0
     stdout = toml_io.loads(capsys.readouterr().out)
     # Each invocation records its own command line and timestamp.
-    assert (
-        stdout.pop("tool")["nab"]["solution"] == document.pop("tool")["nab"]["solution"]
-    )
+    assert nab_settings(stdout)["solution"] == nab_settings(document)["solution"]
+
+    del stdout["tool"], document["tool"]
     assert stdout == document
 
 
@@ -939,17 +959,10 @@ def test_native_saved_plan_checks_reuse_and_upgrades(
     assert output.read_bytes() == saved
 
     assert command(named, *args, "--lock-policy", "prefer-existing") == 0
+    assert pins(toml_io.load_path(output), "package")["b"] == "1"
 
-    def pin() -> str:
-        return next(
-            row["version"]
-            for row in toml_io.load_path(output)["package"]
-            if row["name"] == "b"
-        )
-
-    assert pin() == "1"
     assert command(named, *args, "--upgrade-package", "b") == 0
-    assert pin() == "2"
+    assert pins(toml_io.load_path(output), "package")["b"] == "2"
     assert command(named, *args, "--locked") == 0
 
     output.write_text(output.read_text().replace('version = "2"', 'version = "3"', 1))
@@ -989,11 +1002,11 @@ def test_lock_group_uses_extras_from_the_project(
     assert command(registry, *args, "--locked") == 0
 
     lock = toml_io.load_path(output)
-    rows = lock["packages" if format_name == "pylock" else "package"]
+    rows = tables(lock, "packages" if format_name == "pylock" else "package")
     if format_name == "uv":
         dependency, root = rows
         assert dependency["name"] == "b"
-        assert root["dev-dependencies"]["test"] == [{"name": "b"}]
+        assert table(root, "dev-dependencies")["test"] == [{"name": "b"}]
     else:
         (row,) = rows
         assert row["name"] == "b"
@@ -1013,7 +1026,7 @@ def test_two_formats_share_one_resolve_and_keep_separate_provenance(
     document = toml_io.load_path(named.project)
     plans = {name: {"format": name, "groups": ["test"]} for name in formats}
     # Separate equivalent plans with a different selection to exercise batch lifetime.
-    document["tool"]["nab"]["plans"] = {
+    nab_settings(document)["plans"] = {
         first: plans[first],
         "other": {"groups": ["release"]},
         formats[1]: plans[formats[1]],
@@ -1029,11 +1042,11 @@ def test_two_formats_share_one_resolve_and_keep_separate_provenance(
     assert len(named.coordinators) == 1
     uv = toml_io.load_path(named.project.with_name("uv.uv.lock"))
     pylock = toml_io.load_path(named.project.with_name("pylock.pylock.toml"))
-    (a,) = [row for row in uv["package"] if row["name"] == "a"]
+    (a,) = [row for row in tables(uv, "package") if row["name"] == "a"]
     assert a["dependencies"] == [{"name": "b"}]
-    assert {row["name"] for row in pylock["packages"]} == {"a", "b"}
+    assert {row["name"] for row in tables(pylock, "packages")} == {"a", "b"}
     for name, output in (("uv", uv), ("pylock", pylock)):
-        arguments = output["tool"]["nab"]["command-line"]
+        arguments = command_line(output)
         assert arguments[arguments.index("--plan") + 1] == name
         assert command(named, "--plan", name, "--locked") == 0
         assert command(named, "--plan", name, "--reproduce") == 0
@@ -1041,11 +1054,12 @@ def test_two_formats_share_one_resolve_and_keep_separate_provenance(
 
 def test_batch_respects_each_outputs_saved_preferences(named: Registry) -> None:
     document = toml_io.load_path(named.project)
-    document["tool"]["nab"]["plans"] = {
+    nab_settings(document)["plans"] = {
         name: {"groups": ["release"], "format": fmt}
         for name, fmt in (("first", "pylock"), ("second", "uv"))
     }
     named.project.write_text(toml_writer.dumps(document))
+
     assert command(named, "--plan", "first") == 0
     named.add_release()
     assert command(named, "--plan", "second") == 0
@@ -1054,16 +1068,14 @@ def test_batch_respects_each_outputs_saved_preferences(named: Registry) -> None:
 
     first = toml_io.load_path(named.project.with_name("pylock.first.toml"))
     second = toml_io.load_path(named.project.with_name("second.uv.lock"))
-    assert first["packages"][0]["version"] == "1"
-    assert (
-        next(row["version"] for row in second["package"] if row["name"] == "b") == "2"
-    )
+    assert tables(first, "packages")[0]["version"] == "1"
+    assert pins(second, "package")["b"] == "2"
 
 
 def test_same_selection_respects_each_outputs_upload_cutoff(named: Registry) -> None:
     document = toml_io.load_path(named.project)
-    document["tool"]["nab"]["uploaded-prior-to"] = "P7D"
-    document["tool"]["nab"]["plans"] = {
+    nab_settings(document)["uploaded-prior-to"] = "P7D"
+    nab_settings(document)["plans"] = {
         name: {"groups": ["release"], "format": fmt}
         for name, fmt in (("first", "pylock"), ("second", "uv"))
     }
@@ -1078,14 +1090,15 @@ def test_same_selection_respects_each_outputs_upload_cutoff(named: Registry) -> 
     second = named.project.with_name("second.uv.lock")
     for path, year in ((first, 2021), (second, 2023)):
         saved = toml_io.load_path(path)
-        anchor = saved["tool"]["nab"]["created-at"]
-        saved["tool"]["nab"]["created-at"] = anchor.replace(year=year, month=6, day=1)
+        settings = nab_settings(saved)
+        anchor = settings["created-at"]
+        assert isinstance(anchor, datetime)
+        settings["created-at"] = anchor.replace(year=year, month=6, day=1)
         path.write_text(toml_writer.dumps(saved))
 
     assert command(named, "--all-plans") == 0
-    assert toml_io.load_path(first)["packages"][0]["version"] == "1"
-    packages = toml_io.load_path(second)["package"]
-    assert next(row["version"] for row in packages if row["name"] == "b") == "2"
+    assert tables(toml_io.load_path(first), "packages")[0]["version"] == "1"
+    assert pins(toml_io.load_path(second), "package")["b"] == "2"
 
 
 @pytest.mark.parametrize(
@@ -1403,6 +1416,12 @@ def test_native_lock_freshness_uses_only_opted_in_settings(
     assert "Reused consistent lockfile" not in capsys.readouterr().err
 
 
+def _uv_project_source(output: Path) -> dict[str, object]:
+    packages = tables(toml_io.load_path(output), "package")
+    (project,) = [row for row in packages if row["name"] == "example"]
+    return table(project, "source")
+
+
 def test_uv_package_type_and_freshness_use_nab_settings(registry: Registry) -> None:
     native = registry.project.read_text(encoding="utf-8")
     registry.project.write_text(
@@ -1414,10 +1433,7 @@ def test_uv_package_type_and_freshness_use_nab_settings(registry: Registry) -> N
     args = ("--format", "uv", "--output", str(output))
 
     assert command(registry, *args) == 0
-    root = next(
-        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
-    )
-    assert root["source"] == {"editable": "."}
+    assert _uv_project_source(output) == {"editable": "."}
 
     registry.project.write_text(
         native + "\n[tool.uv]\npackage=true\n", encoding="utf-8"
@@ -1429,10 +1445,7 @@ def test_uv_package_type_and_freshness_use_nab_settings(registry: Registry) -> N
 
     assert command(registry, *args, "--locked") == 1
     assert command(registry, *args) == 0
-    root = next(
-        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
-    )
-    assert root["source"] == {"virtual": "."}
+    assert _uv_project_source(output) == {"virtual": "."}
 
 
 def test_uv_package_choices_do_not_invalidate_a_pylock(registry: Registry) -> None:
@@ -1457,16 +1470,10 @@ def test_uv_import_uses_the_opt_in_for_output_and_freshness(registry: Registry) 
     opt_in = ("--setting", "project.import-uv-packages=true")
 
     assert command(registry, *uv) == 0
-    root = next(
-        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
-    )
-    assert root["source"] == {"virtual": "."}
+    assert _uv_project_source(output) == {"virtual": "."}
 
     assert command(registry, *uv, *opt_in) == 0
-    root = next(
-        row for row in toml_io.load_path(output)["package"] if row["name"] == "example"
-    )
-    assert root["source"] == {"editable": "."}
+    assert _uv_project_source(output) == {"editable": "."}
     assert command(registry, *uv, *opt_in, "--locked") == 0
 
     registry.project.write_text(

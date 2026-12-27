@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -54,7 +54,7 @@ def test_duplicate_vcs_policy_repair_resolves(
     )
     nab_toml = project_dir / "nab.toml"
     nab_toml.write_text(toml_writer.dumps(nab_options), encoding="utf-8")
-    args = [
+    args = (
         "lock",
         str(pyproject),
         "--no-cache",
@@ -64,7 +64,7 @@ def test_duplicate_vcs_policy_repair_resolves(
         "requirements-without-hashes",
         "--output",
         "-",
-    ]
+    )
 
     source_dir = project_dir / "materialized-foo"
     source_dir.mkdir()
@@ -74,14 +74,15 @@ def test_duplicate_vcs_policy_repair_resolves(
     )
     metadata = extract_static_metadata(source_dir)
     assert metadata is not None
-    coordinator = make_coordinator(
-        materialize=lambda *_: SourceMaterialization(source_dir, metadata, commit),
-    )
+    materialize = Mock(return_value=SourceMaterialization(source_dir, metadata, commit))
+    coordinator = make_coordinator(materialize=materialize)
+
     with patch(
         "nab_project.resolve.FetchCoordinator",
         return_value=nullcontext(coordinator),
     ):
         assert run(args) == 1
+        materialize.assert_not_called()
         message = capsys.readouterr().err
         tables = re.findall(r'\[(tool\.nab\.vcs|vcs)\]\.policy = "declared"', message)
         assert tables, message
@@ -98,4 +99,5 @@ def test_duplicate_vcs_policy_repair_resolves(
 
         assert run(args) == 0, capsys.readouterr().err
 
+    materialize.assert_called()
     assert capsys.readouterr().out.strip() == f"foo @ {url}"

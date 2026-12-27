@@ -140,6 +140,7 @@ class TestRootRowsAgainstTheirReader:
             if row.kind is Kind.EAGER:
                 continue
 
+            assert row.cli_flag is not None
             written = [row.cli_flag]
             if row.vtype is VType.CHOICE:
                 written.append(row.choices[0])
@@ -154,6 +155,7 @@ class TestRootRowsAgainstTheirReader:
 
         assert [row.name for row in eager] == ["version", "help"]
         for row in eager:
+            assert row.cli_flag is not None
             parsed = parse((row.cli_flag,), cli_spec.ROOT, cli_spec.COMMANDS, "nab")
             assert parsed.eager == row.name
 
@@ -253,6 +255,7 @@ def _tokens(row: Opt) -> tuple[str, ...]:
 
 def _walked(row: Opt, argument: str) -> object:
     """What the walk stores for ``row`` when its flag is given ``argument``."""
+    assert row.cli_flag is not None
     if row.kind is Kind.FLAG:
         flag = row.cli_flag if argument == "True" else "--no-" + row.name
         line = (row.commands[0], flag)

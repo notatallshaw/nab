@@ -6,8 +6,6 @@ import json
 import logging
 import os
 import shutil
-import subprocess
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +22,9 @@ from nab_index.cache import CachePolicy, LockResultCache, OnDiskCache
 from nab_index.cache._parsed_listing import encode
 from nab_project import toml_io, toml_writer
 from nab_provider.testing import make_metadata, make_wheel
+
+from ._lockfile import nab_settings
+from ._subprocess import run_python
 
 
 class WarmRegistry(NamedTuple):
@@ -87,9 +88,8 @@ def test_reuse_restores_a_missing_registry_lock(
     restored = toml_io.load_path(target)
 
     assert restored["packages"] == original["packages"]
-    assert (
-        restored["tool"]["nab"]["validation"] == original["tool"]["nab"]["validation"]
-    )
+    assert nab_settings(restored)["validation"] == nab_settings(original)["validation"]
+
     target.write_text("invalid TOML", encoding="utf-8")
     with patch.object(
         _lock, "_resolved_lock_input", wraps=_lock._resolved_lock_input
@@ -122,12 +122,12 @@ def test_registry_result_tracks_changes_to_candidate_selection(
         ),
         "XDG_CONFIG_HOME": str(tmp_path / "usr"),
     }
-    command = [sys.executable, "-m", "nab", *args]
+    command = ("-m", "nab", *args)
 
     target.unlink()
-    subprocess.run(  # noqa: S603 - run the installed CLI with the unedited copy
-        command, cwd=target.parent, env=env, check=True, timeout=30
-    )
+    finished = run_python(*command, cwd=target.parent, env=env, timeout=30)
+
+    assert finished.returncode == 0, finished.stderr
     assert result.read() == cached
 
     source = candidate / "__init__.py"
@@ -136,9 +136,9 @@ def test_registry_result_tracks_changes_to_candidate_selection(
         encoding="utf-8",
     )
     target.unlink()
-    subprocess.run(  # noqa: S603 - run the same CLI after the isolated edit
-        command, cwd=target.parent, env=env, check=True, timeout=30
-    )
+    finished = run_python(*command, cwd=target.parent, env=env, timeout=30)
+
+    assert finished.returncode == 0, finished.stderr
 
     refreshed = result.read()
     assert refreshed is not None

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import builtins
 import os
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +19,8 @@ from nab_project.fetch.coordinator import FetchCoordinator
 from nab_provider.errors import HttpError
 
 from .support import make_pyproject
+
+_OPTIONAL_BACKENDS = [("httpx", HttpxAsyncTransport), ("httpx2", Httpx2AsyncTransport)]
 
 
 class TestMakeTransport:
@@ -70,10 +71,7 @@ class TestMakeTransport:
         assert "Invalid port: 'wrong'" in captured.err
         assert "Traceback" not in captured.err
 
-    @pytest.mark.parametrize(
-        ("backend", "transport_type"),
-        [("httpx", HttpxAsyncTransport), ("httpx2", Httpx2AsyncTransport)],
-    )
+    @pytest.mark.parametrize(("backend", "transport_type"), _OPTIONAL_BACKENDS)
     def test_optional_backend(
         self,
         backend: str,
@@ -93,28 +91,25 @@ class TestMakeTransport:
         finally:
             asyncio.run(transport.aclose())
 
-    @pytest.mark.parametrize("backend", ["httpx", "httpx2"])
+    @pytest.mark.parametrize(("backend", "transport_type"), _OPTIONAL_BACKENDS)
     def test_optional_transport_import_failure_names_the_cause(
         self,
-        monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
         backend: str,
+        transport_type: type[HttpxAsyncTransport | Httpx2AsyncTransport],
     ) -> None:
-        """A broken adapter reports the original import error."""
-        original_import = builtins.__import__
+        """An installed adapter can fail to export its transport."""
+        monkeypatch.delattr(f"nab_index.http.{backend}.{transport_type.__name__}")
 
-        def fake_import(name: str, *args: object, **kwargs: object) -> object:
-            if name == f"nab_index.http.{backend}":
-                raise ImportError("incompatible dependency")
-
-            return original_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", fake_import)
         with pytest.raises(SystemExit) as info:
             make_transport(backend)
+
         assert info.value.code == 1
-        assert f"cannot initialize {backend} transport: incompatible dependency" in (
-            capsys.readouterr().err
+        cause = info.value.__cause__
+        assert isinstance(cause, ImportError)
+        assert (
+            f"cannot initialize {backend} transport: {cause}" in capsys.readouterr().err
         )
 
 

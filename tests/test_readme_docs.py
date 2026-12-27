@@ -90,7 +90,10 @@ def _documented_vcs_default() -> VcsConfig:
 
     spec = next(option for option in OPTIONS if option.key == "vcs")
     table = tomli.loads(blocks[0])["tool"]["nab"]["vcs"]
-    return spec.parse(table, where="docs/how-to/vcs.md")
+    parsed = spec.parse(table, "docs/how-to/vcs.md")
+
+    assert isinstance(parsed, VcsConfig)
+    return parsed
 
 
 def test_documented_vcs_default_is_the_shipped_default() -> None:

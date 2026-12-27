@@ -41,7 +41,7 @@ def test_override_conflict_repairs_resolve(
         else '[[tool.nab.package-rules]]\nmatch = ["demo"]\n'
     )
     policy = 'dist-policy = "wheel-only"\n'
-    args = [
+    args = (
         "lock",
         str(path),
         "--offline",
@@ -52,7 +52,7 @@ def test_override_conflict_repairs_resolve(
         "requirements-without-hashes",
         "--output",
         "-",
-    ]
+    )
     coordinator = make_coordinator(
         [make_wheel("1.0", package="demo")],
         package="demo",

@@ -31,6 +31,8 @@ from nab.output import (
     verbosity_from_counts,
 )
 
+from ._terminal import Terminal
+
 RED = "\033[31m"
 RESET = "\033[0m"
 
@@ -57,17 +59,6 @@ def _options(
         no_progress=no_progress,
         environ={} if environ is None else environ,
     )
-
-
-class _TTY(io.StringIO):
-    """A StringIO that claims (or denies) being a terminal."""
-
-    def __init__(self, tty: bool) -> None:
-        super().__init__()
-        self._tty = tty
-
-    def isatty(self) -> bool:
-        return self._tty
 
 
 def _printer(
@@ -99,11 +90,11 @@ def test_verbosity_from_counts(verbose: int, quiet: int, expected: Verbosity) ->
 
 
 def test_isatty_present_true() -> None:
-    assert env.stream_isatty(_TTY(tty=True)) is True
+    assert env.stream_isatty(Terminal()) is True
 
 
 def test_isatty_present_false() -> None:
-    assert env.stream_isatty(_TTY(tty=False)) is False
+    assert env.stream_isatty(io.StringIO()) is False
 
 
 def test_isatty_absent() -> None:
@@ -130,43 +121,18 @@ def test_cli_writes_to_a_half_closed_duplex_stream(
     assert reference.getvalue()
 
     reader, writer = io.BytesIO(), io.BytesIO()
+    # TextIOWrapper accepts an unnamed pipe. The typeshed stub requires a name.
+    buffer = io.BufferedRWPair(reader, writer)
     with io.TextIOWrapper(
-        io.BufferedRWPair(reader, writer), encoding="utf-8", newline="\n"
+        buffer,  # pyright: ignore[reportArgumentType]
+        encoding="utf-8",
+        newline="\n",
     ) as stream:
         reader.close()
         with redirect_stdout(stream), redirect_stderr(stream):
             assert run(args) == status
         stream.flush()
         assert writer.getvalue().decode() == reference.getvalue()
-
-
-def test_should_color_always_beats_env() -> None:
-    assert should_color(ColorChoice.ALWAYS, _TTY(tty=False), {"NO_COLOR": "1"}) is True
-
-
-def test_should_color_never_beats_tty() -> None:
-    assert should_color(ColorChoice.NEVER, _TTY(tty=True), {}) is False
-
-
-def test_should_color_no_color_disables() -> None:
-    assert should_color(ColorChoice.AUTO, _TTY(tty=True), {"NO_COLOR": "1"}) is False
-
-
-def test_should_color_empty_no_color_is_ignored() -> None:
-    assert should_color(ColorChoice.AUTO, _TTY(tty=True), {"NO_COLOR": ""}) is True
-
-
-def test_should_color_force_color_enables() -> None:
-    assert should_color(ColorChoice.AUTO, _TTY(tty=False), {"FORCE_COLOR": "1"}) is True
-
-
-def test_should_color_term_dumb_disables() -> None:
-    assert should_color(ColorChoice.AUTO, _TTY(tty=True), {"TERM": "dumb"}) is False
-
-
-def test_should_color_auto_follows_tty() -> None:
-    assert should_color(ColorChoice.AUTO, _TTY(tty=True), {}) is True
-    assert should_color(ColorChoice.AUTO, _TTY(tty=False), {}) is False
 
 
 _COLOR_TABLE = [
@@ -201,7 +167,9 @@ def test_should_color_agrees_with_color_enabled(
     Two implementations of one rule is the failure this pairing exists to
     catch, since ``should_color`` is what every printer goes through.
     """
-    assert should_color(ColorChoice(choice), _TTY(tty=isatty), environ) is expected
+    stream = Terminal() if isatty else io.StringIO()
+
+    assert should_color(ColorChoice(choice), stream, environ) is expected
 
 
 @pytest.mark.parametrize("choice", [ColorChoice.ALWAYS, ColorChoice.NEVER])
@@ -330,31 +298,31 @@ def test_stderr_line_gated_on_normal() -> None:
 
 
 def test_progress_allowed_only_at_normal_on_tty() -> None:
-    err = _TTY(tty=True)
+    err = Terminal()
     printer = Printer(stderr=err, verbosity=Verbosity.NORMAL, env={})
     assert printer.progress_allowed is True
 
 
 def test_progress_blocked_when_not_tty() -> None:
-    printer = Printer(stderr=_TTY(tty=False), verbosity=Verbosity.NORMAL, env={})
+    printer = Printer(stderr=io.StringIO(), verbosity=Verbosity.NORMAL, env={})
     assert printer.progress_allowed is False
 
 
 def test_progress_blocked_under_verbose() -> None:
-    printer = Printer(stderr=_TTY(tty=True), verbosity=Verbosity.VERBOSE, env={})
+    printer = Printer(stderr=Terminal(), verbosity=Verbosity.VERBOSE, env={})
     assert printer.progress_allowed is False
 
 
 def test_progress_blocked_by_flag() -> None:
     printer = Printer(
-        stderr=_TTY(tty=True), verbosity=Verbosity.NORMAL, progress=False, env={}
+        stderr=Terminal(), verbosity=Verbosity.NORMAL, progress=False, env={}
     )
     assert printer.progress_allowed is False
 
 
 def test_progress_blocked_by_env() -> None:
     printer = Printer(
-        stderr=_TTY(tty=True),
+        stderr=Terminal(),
         verbosity=Verbosity.NORMAL,
         env={"NAB_NO_PROGRESS": "1"},
     )
@@ -615,8 +583,8 @@ def _enabled_reporter(
     color: ColorChoice = ColorChoice.NEVER,
     clock: Callable[[], float] | None = None,
     min_interval: float = 0.05,
-) -> tuple[ProgressReporter, _TTY]:
-    err = _TTY(tty=True)
+) -> tuple[ProgressReporter, Terminal]:
+    err = Terminal()
     printer = Printer(stderr=err, verbosity=Verbosity.NORMAL, color=color, env={})
     reporter = ProgressReporter(
         printer,
@@ -627,7 +595,7 @@ def _enabled_reporter(
 
 
 def test_progress_disabled_off_tty_is_noop() -> None:
-    err = _TTY(tty=False)
+    err = io.StringIO()
     printer = Printer(stderr=err, verbosity=Verbosity.NORMAL, env={})
     reporter = ProgressReporter(printer)
     reporter.on_fetch()
@@ -706,8 +674,8 @@ def test_progress_clear_wipes_then_is_noop() -> None:
     assert err.getvalue() == ""
 
 
-def _live_progress_printer() -> tuple[Printer, _TTY]:
-    err = _TTY(tty=True)
+def _live_progress_printer() -> tuple[Printer, Terminal]:
+    err = Terminal()
     printer = Printer(
         stderr=err, verbosity=Verbosity.NORMAL, color=ColorChoice.NEVER, env={}
     )
@@ -730,7 +698,7 @@ def test_stdout_data_wipes_live_progress_line() -> None:
     stdout. ``data`` clears the progress line before writing the lock.
     """
     out = io.StringIO()
-    err = _TTY(tty=True)
+    err = Terminal()
     printer = Printer(
         stdout=out,
         stderr=err,
@@ -773,7 +741,7 @@ def test_progress_repaints_after_diagnostic() -> None:
 class TestColourPrecedence:
     """The order the three variables are read in, as the CLI page states it."""
 
-    _PLAIN = _TTY(tty=False)
+    _PLAIN = io.StringIO()
 
     def test_no_color_beats_force_color(self) -> None:
         env = {"NO_COLOR": "1", "FORCE_COLOR": "1"}

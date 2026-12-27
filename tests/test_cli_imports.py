@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 
@@ -10,7 +9,7 @@ import pytest
 
 import nab
 
-from ._subprocess import unmeasured_subprocess_env
+from ._subprocess import run_python, unmeasured_subprocess_env
 
 pytestmark = pytest.mark.skipif(
     sys.implementation.name != "cpython", reason="uses CPython's -X importtime"
@@ -91,20 +90,14 @@ def _trace_imports(
     env["XDG_CACHE_HOME"] = str(cwd / "cache")
 
     options = ["-X", "lazy_imports=normal"] if sys.version_info >= (3, 15) else []
-    result = subprocess.run(  # noqa: S603 - run the current interpreter and the installed CLI
-        [
-            sys.executable,
-            *interpreter_options,
-            *options,
-            "-X",
-            "importtime",
-            "-m",
-            module,
-            *arguments,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_python(
+        *interpreter_options,
+        *options,
+        "-X",
+        "importtime",
+        "-m",
+        module,
+        *arguments,
         cwd=cwd,
         env=env,
     )

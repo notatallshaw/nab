@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
-import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,6 +13,7 @@ from nab.cli import run
 from nab_provider.testing import make_metadata
 
 from ._local_artifacts import make_wheel_archive
+from ._subprocess import run_python
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -111,29 +110,15 @@ def test_sibling_extra_yank_warnings_ignore_hash_seed(tmp_path: Path) -> None:
         name: value for name, value in os.environ.items() if not name.startswith("NAB_")
     }
     env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
-    command = [
-        sys.executable,
-        "-m",
-        "nab",
-        "lock",
-        "--offline",
-        "--no-cache",
-        "--output",
-        "-",
-    ]
+    command = ("-m", "nab", "lock", "--offline", "--no-cache", "--output", "-")
 
     locks = []
     warnings = []
     for seed in ("0", "1"):
-        result = subprocess.run(  # noqa: S603 - run the installed CLI with a fixed seed
-            command,
-            cwd=tmp_path,
-            env={**env, "PYTHONHASHSEED": seed},
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
+        result = run_python(
+            *command, cwd=tmp_path, env={**env, "PYTHONHASHSEED": seed}, timeout=30
         )
+
         assert result.returncode == 0, result.stderr
         locks.append(result.stdout)
         warnings.append(

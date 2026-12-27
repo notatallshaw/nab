@@ -626,7 +626,12 @@ def test_disappearing_bucket_does_not_identify_a_foreign_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     missing = tmp_path / SIMPLE_BUCKET
-    monkeypatch.setattr(Path, "iterdir", lambda _root: iter([missing]))
+
+    def stale_listing(_root: Path) -> Iterator[Path]:
+        yield missing
+
+    monkeypatch.setattr(Path, "iterdir", stale_listing)
+
     _run_cache(["verify", "--cache-dir", str(tmp_path)], status=1)
     assert "does not look like a nab cache directory" in capsys.readouterr().err
 
@@ -689,7 +694,11 @@ def test_clear_reports_bucket_removal_failure(
 class TestCacheUnknownAction:
     def test_unknown_action_passed_directly(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="unknown cache action 'frobnicate'"):
-            cache_command("frobnicate", cache_dir=tmp_path)
+            # Exercise a direct call outside the declared action literals.
+            cache_command(
+                "frobnicate",  # pyright: ignore[reportArgumentType]
+                cache_dir=tmp_path,
+            )
 
     def test_unknown_action_is_a_usage_refusal(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
