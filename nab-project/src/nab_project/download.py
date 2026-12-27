@@ -24,6 +24,7 @@ __lazy_modules__ = (
     "nab_index.simple.client",
     "nab_index.simple.local",
     "nab_project._concurrency",
+    "nab_project._hashes",
     "nab_project.lockfile",
     "nab_project.lockfile.errors",
     "nab_provider.errors",
@@ -50,6 +51,7 @@ from nab_index.simple.client import AsyncSimpleClient
 from nab_provider.errors import HttpError
 
 from ._concurrency import validate_max_concurrency
+from ._hashes import file_hexdigest
 from .lockfile.errors import MissingHashError
 from .lockfile.model import ArchivePin, IndexPin, LocalPin, LockInput, VcsPin
 
@@ -456,6 +458,9 @@ async def _fetch_bytes(
 
 
 def _already_present(target: Path, algo: str, expected_digest: str) -> bool:
-    if not target.exists():
+    try:
+        actual = file_hexdigest(target, algo)
+    except FileNotFoundError:
         return False
-    return hashlib.new(algo, target.read_bytes()).hexdigest() == expected_digest
+
+    return actual == expected_digest
