@@ -5,7 +5,7 @@ from __future__ import annotations
 import gc
 from collections import UserDict
 from collections.abc import Iterator
-from typing import Any
+from typing import TypeVar
 from weakref import ref
 
 import pytest
@@ -24,10 +24,13 @@ _CAUSE: Incompatibility[str, int] = Incompatibility(
 )
 
 
-class CountingSnapshotMap(UserDict[str, Any]):
+_SnapshotValue = TypeVar("_SnapshotValue")
+
+
+class CountingSnapshotMap(UserDict[str, _SnapshotValue]):
     """Count entries visited through key or value iteration in a snapshot map."""
 
-    def __init__(self, entries: dict[str, Any]) -> None:
+    def __init__(self, entries: dict[str, _SnapshotValue]) -> None:
         super().__init__(entries)
         self.visits = 0
 
@@ -481,7 +484,7 @@ class TestSnapshots:
     def test_empty_snapshot_truthiness_scans_at_most_one_map(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        ps = PartialSolution()
+        ps: PartialSolution[str, int] = PartialSolution()
         snapshot = ps.decisions()
         assert isinstance(snapshot, partial_solution._Snapshot)
         for index in range(8):
@@ -808,21 +811,21 @@ class TestRangeOperationMemo:
 
 
 class TestAssignmentEntries:
-    def _entry(self, **overrides: Any) -> Assignment[str, int]:
-        """A derivation entry with every field set, ``overrides`` applied."""
-        fields: dict[str, Any] = {
-            "package": "foo",
-            "accumulated_range": Range.at_least(2),
-            "decision_level": 1,
-            "is_decision": False,
-            "trail_index": 4,
-            "version": 7,
-            "cause": _CAUSE,
-            "positive": True,
-            "cum_positive": Range.at_least(2),
-            "cum_negative": Range.full(),
-        }
-        return Assignment(**{**fields, **overrides})
+    @staticmethod
+    def _entry() -> Assignment[str, int]:
+        """Create a derivation with distinct values for both accumulated ranges."""
+        return Assignment(
+            "foo",
+            Range.at_least(2),
+            decision_level=3,
+            is_decision=False,
+            trail_index=4,
+            version=7,
+            cause=_CAUSE,
+            positive=True,
+            cum_positive=Range.at_least(1),
+            cum_negative=Range.full(),
+        )
 
     def test_the_optional_fields_default(self) -> None:
         entry = Assignment("foo", Range.at_least(2), 1, is_decision=True)
@@ -838,25 +841,26 @@ class TestAssignmentEntries:
 
     def test_equality_covers_every_field_and_declines_other_types(self) -> None:
         """Vary one field at a time, so no field can drop out of __eq__."""
-        others: dict[str, Any] = {
-            "package": "bar",
-            "accumulated_range": Range.at_least(3),
-            "decision_level": 2,
-            "is_decision": True,
-            "trail_index": 5,
-            "version": 8,
-            "cause": None,
-            "positive": False,
-            "cum_positive": Range.at_least(3),
-            "cum_negative": Range.at_least(4),
-        }
-        assert tuple(sorted(others)) == Assignment.__slots__
-
         entry = self._entry()
+        alternatives: Assignment[str, int] = Assignment(
+            "bar",
+            Range.at_least(3),
+            decision_level=2,
+            is_decision=True,
+            trail_index=5,
+            version=8,
+            cause=None,
+            positive=False,
+            cum_positive=Range.at_least(3),
+            cum_negative=Range.at_least(4),
+        )
 
         assert entry == self._entry()
-        for name, value in others.items():
-            assert entry != self._entry(**{name: value}), name
+        assert tuple(sorted(Assignment.__match_args__)) == Assignment.__slots__
+        for name in Assignment.__slots__:
+            changed = self._entry()
+            setattr(changed, name, getattr(alternatives, name))
+            assert entry != changed, name
 
         assert entry.__eq__("foo") is NotImplemented
 
@@ -878,7 +882,7 @@ class TestAssignmentEntries:
 
     def test_pattern_matching_reads_every_field_positionally(self) -> None:
         """Ten sub-patterns, in declaration order rather than slot order."""
-        match self._entry(decision_level=3, cum_positive=Range.at_least(1)):
+        match self._entry():
             case Assignment(
                 package,
                 accumulated_range,

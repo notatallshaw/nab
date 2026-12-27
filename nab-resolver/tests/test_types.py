@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import pickle
-from typing import Any
 
 import pytest
 
@@ -233,22 +232,14 @@ class TestRootRequirement:
         assert tagged.origin == "foo>=2 (line 3)"
 
     def test_equality_reads_every_field_and_declines_other_types(self) -> None:
-        fields: dict[str, Any] = {
-            "package": "foo",
-            "constraint": Range.at_least(2),
-            "origin": "from the lockfile",
-        }
-        others: dict[str, Any] = {
-            "package": "bar",
-            "constraint": Range.at_least(3),
-            "origin": "from the command line",
-        }
-        requirement: RootRequirement[str, int] = RootRequirement(**fields)
+        lower = Range.at_least(2)
+        origin = "from the lockfile"
+        requirement = RootRequirement("foo", lower, origin)
 
-        assert requirement == RootRequirement(**fields)
-        for name, other in others.items():
-            assert requirement != RootRequirement(**{**fields, name: other}), name
-
+        assert requirement == RootRequirement("foo", Range.at_least(2), origin)
+        assert requirement != RootRequirement("bar", lower, origin)
+        assert requirement != RootRequirement("foo", Range.at_least(3), origin)
+        assert requirement != RootRequirement("foo", lower, "from the command line")
         assert requirement.__eq__("foo") is NotImplemented
 
     def test_equal_requirements_hash_alike(self) -> None:
