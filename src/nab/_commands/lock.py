@@ -51,6 +51,7 @@ __lazy_modules__ = (
     "os",
     "packaging.pylock",
     "packaging.utils",
+    "re",
     "stat",
     "string",
 )
@@ -58,6 +59,7 @@ __lazy_modules__ = (
 import contextlib
 import errno
 import os
+import re
 import shlex
 import stat
 import sys
@@ -1109,17 +1111,21 @@ def _quote_for_cmd(argument: str) -> str:
     """
     if argument and _CMD_SYNTAX.isdisjoint(argument):
         return argument
+
+    # The Windows argument parser treats a backslash before a quote as an
+    # escape. Double each such run, including the one before the closing quote.
+    argument = re.sub(r'(\\+)(?="|\Z)', r"\1\1", argument)
     return '"' + argument.replace('"', '""') + '"'
 
 
-def _join_for_cmd(arguments: Iterable[str]) -> str:
-    """Join ``arguments`` into one line a Windows shell splits back into them."""
-    return " ".join(_quote_for_cmd(argument) for argument in arguments)
+def _join_command(
+    arguments: Iterable[str], *, windows: bool = sys.platform == "win32"
+) -> str:
+    """Render a lock command for cmd.exe on Windows or a POSIX shell elsewhere."""
+    if windows:
+        return " ".join(_quote_for_cmd(argument) for argument in arguments)
 
-
-_join_command: Callable[[Iterable[str]], str] = (
-    _join_for_cmd if sys.platform == "win32" else shlex.join
-)
+    return shlex.join(arguments)
 
 
 class _LockRun(Record):
