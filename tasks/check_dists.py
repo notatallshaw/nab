@@ -48,21 +48,6 @@ def _find_links(dist_root: Path) -> list[str]:
     return links
 
 
-def _only(paths: list[Path], what: str, package: str) -> Path:
-    """Return the sole path, or fail if the build produced anything else."""
-    match paths:
-        case [single]:
-            return single
-    found = [path.name for path in paths]
-    msg = f"expected exactly one {what} for {package}, found {found}"
-    raise SystemExit(msg)
-
-
-def _sdist(dist_root: Path, package: str) -> Path:
-    """Return the built sdist for a package."""
-    return _only(sorted((dist_root / package).glob("*.tar.gz")), "sdist", package)
-
-
 def _dist_info(names: list[str]) -> str:
     """Return the .dist-info directory name within a wheel."""
     for name in names:
@@ -77,7 +62,7 @@ def _install_each_sdist(dist_root: Path, scratch: Path) -> None:
     """Install every sdist into its own venv, resolving siblings locally."""
     links = _find_links(dist_root)
     for package in PACKAGES:
-        sdist = _sdist(dist_root, package)
+        sdist = build_dists.sdist_file(dist_root, package)
         python = build_dists.create_install_env(scratch / f"sdist-{package}")
         _run([str(python), "-m", "pip", "install", *links, str(sdist)])
         build_dists.check_installed(python, package)
@@ -181,7 +166,7 @@ def main() -> None:
 
         for package in PACKAGES:
             _check_wheel_license(build_dists.wheel_file(dist_root, package))
-            _check_sdist_license(_sdist(dist_root, package))
+            _check_sdist_license(build_dists.sdist_file(dist_root, package))
         build_dists.report_sizes(dist_root)
 
     print("dists built, installed from sdists and wheels, and license-checked.")
