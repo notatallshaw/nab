@@ -121,7 +121,7 @@ def test_a_lone_sha256_whose_digest_is_not_a_string_keeps_its_name() -> None:
 
 
 def test_a_many_algorithm_table_is_held_as_it_stands() -> None:
-    table = {"sha256": DIGEST, "sha512": "f" * 128}
+    table: JsonObject = {"sha256": DIGEST, "sha512": "f" * 128}
 
     wheel = _deferred_wheel(table, sidecar=table)
 

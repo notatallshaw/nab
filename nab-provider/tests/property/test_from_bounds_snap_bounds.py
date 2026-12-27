@@ -102,7 +102,7 @@ def test_union_of_adjacent_gaps_coalesces(
         for position, (left, right) in enumerate(pairwise(indexes), start=1)
         if right != left + 1
     ]
-    expected_runs = []
+    expected_runs: list[VersionRange] = []
     for start, stop in pairwise([0, *breaks, len(indexes)]):
         first, last = indexes[start], indexes[stop - 1]
         lower = universe[first - 1] if first else None

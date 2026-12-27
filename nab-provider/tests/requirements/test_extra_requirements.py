@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.utils import InvalidName
 
@@ -145,6 +146,17 @@ class TestSelfReferenceUnevaluableMarker:
             expand_extra_requirements(opt, "mypkg", ["all"])
 
 
+def _activation_marker(
+    extras: dict[str, list[str]], dependency: str = "some-dep"
+) -> Marker:
+    """Read the single conditional dependency selected by the all extra."""
+    (selected,) = expand_extra_requirements(extras, "mypkg", ["all"])
+
+    assert selected.name == dependency
+    assert selected.marker is not None
+    return selected.marker
+
+
 class TestExpandExtraRequirements:
     def test_empty_selection_returns_empty(self) -> None:
         assert expand_extra_requirements({"a": ["depA"]}, "mypkg", []) == []
@@ -188,11 +200,11 @@ class TestExpandExtraRequirements:
             "fast": ["some-dep"],
             "all": ["mypkg[fast]; python_version < '3.10'"],
         }
-        out = expand_extra_requirements(opt, "mypkg", ["all"])
-        dep = next(r for r in out if r.name == "some-dep")
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9"})
-        assert not dep.marker.evaluate({"python_version": "3.11"})
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9"})
+        assert not marker.evaluate({"python_version": "3.11"})
 
     def test_self_ref_without_marker_leaves_dep_unmarked(self) -> None:
         opt = {"all": ["mypkg[fast]"], "fast": ["some-dep"]}
@@ -270,18 +282,12 @@ class TestExpandExtraRequirements:
             "fast": ["some-dep; sys_platform == 'linux'"],
             "all": ["mypkg[fast]; python_version < '3.10'"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker.evaluate({"sys_platform": "linux", "python_version": "3.9"})
-        assert not dep.marker.evaluate(
-            {"sys_platform": "linux", "python_version": "3.11"}
-        )
-        assert not dep.marker.evaluate(
-            {"sys_platform": "win32", "python_version": "3.9"}
-        )
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"sys_platform": "linux", "python_version": "3.9"})
+        assert not marker.evaluate({"sys_platform": "linux", "python_version": "3.11"})
+        assert not marker.evaluate({"sys_platform": "win32", "python_version": "3.9"})
 
     def test_chain_of_self_refs_combines_markers(self) -> None:
         opt = {
@@ -289,18 +295,12 @@ class TestExpandExtraRequirements:
             "mid": ["mypkg[leaf]; sys_platform == 'linux'"],
             "leaf": ["dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "dep"
-        )
-        assert dep.marker.evaluate({"python_version": "3.11", "sys_platform": "linux"})
-        assert not dep.marker.evaluate(
-            {"python_version": "3.12", "sys_platform": "linux"}
-        )
-        assert not dep.marker.evaluate(
-            {"python_version": "3.11", "sys_platform": "win32"}
-        )
+
+        marker = _activation_marker(opt, "dep")
+
+        assert marker.evaluate({"python_version": "3.11", "sys_platform": "linux"})
+        assert not marker.evaluate({"python_version": "3.12", "sys_platform": "linux"})
+        assert not marker.evaluate({"python_version": "3.11", "sys_platform": "win32"})
 
     def test_multi_path_emits_dep_under_each_activation(self) -> None:
         """A dep reachable through two markers is required under their OR:
@@ -321,9 +321,11 @@ class TestExpandExtraRequirements:
         py_only = {"python_version": "3.9", "sys_platform": "linux"}
         win_only = {"python_version": "3.11", "sys_platform": "win32"}
         neither = {"python_version": "3.11", "sys_platform": "linux"}
-        assert any(d.marker.evaluate(py_only) for d in deps)
-        assert any(d.marker.evaluate(win_only) for d in deps)
-        assert not any(d.marker.evaluate(neither) for d in deps)
+        markers = [d.marker for d in deps if d.marker is not None]
+        assert len(markers) == len(deps)
+        assert any(marker.evaluate(py_only) for marker in markers)
+        assert any(marker.evaluate(win_only) for marker in markers)
+        assert not any(marker.evaluate(neither) for marker in markers)
 
     def test_self_ref_extra_gate_does_not_survive_as_marker(self) -> None:
         """An ``extra ==`` self-ref condition is satisfied at expansion, so the
@@ -348,14 +350,11 @@ class TestExpandExtraRequirements:
             "all": ['mypkg[fast]; extra == "all" and python_version < "3.10"'],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9"})
-        assert not dep.marker.evaluate({"python_version": "3.11"})
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9"})
+        assert not marker.evaluate({"python_version": "3.11"})
 
     def test_self_ref_combined_gate_keeps_two_anded_env_residuals(self) -> None:
         """Two environment conditions joined by ``and`` alongside the extra
@@ -370,19 +369,12 @@ class TestExpandExtraRequirements:
             ],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
-        assert not dep.marker.evaluate(
-            {"python_version": "3.9", "sys_platform": "win32"}
-        )
-        assert not dep.marker.evaluate(
-            {"python_version": "3.11", "sys_platform": "linux"}
-        )
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
+        assert not marker.evaluate({"python_version": "3.9", "sys_platform": "win32"})
+        assert not marker.evaluate({"python_version": "3.11", "sys_platform": "linux"})
 
     def test_self_ref_combined_gate_keeps_or_of_two_anded_env_groups(self) -> None:
         """An OR of two multi-conjunct AND-groups keeps each group's inner
@@ -398,20 +390,13 @@ class TestExpandExtraRequirements:
             ],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
-        assert dep.marker.evaluate({"python_version": "3.12", "sys_platform": "win32"})
-        assert not dep.marker.evaluate(
-            {"python_version": "3.9", "sys_platform": "win32"}
-        )
-        assert not dep.marker.evaluate(
-            {"python_version": "3.12", "sys_platform": "linux"}
-        )
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
+        assert marker.evaluate({"python_version": "3.12", "sys_platform": "win32"})
+        assert not marker.evaluate({"python_version": "3.9", "sys_platform": "win32"})
+        assert not marker.evaluate({"python_version": "3.12", "sys_platform": "linux"})
 
     def test_self_ref_combined_gate_keeps_env_then_nested_disjunction(self) -> None:
         """A plain env conjunct followed by a surviving nested disjunction keeps
@@ -425,20 +410,13 @@ class TestExpandExtraRequirements:
             ],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
-        assert dep.marker.evaluate({"python_version": "3.9", "sys_platform": "darwin"})
-        assert not dep.marker.evaluate(
-            {"python_version": "3.9", "sys_platform": "win32"}
-        )
-        assert not dep.marker.evaluate(
-            {"python_version": "3.11", "sys_platform": "linux"}
-        )
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
+        assert marker.evaluate({"python_version": "3.9", "sys_platform": "darwin"})
+        assert not marker.evaluate({"python_version": "3.9", "sys_platform": "win32"})
+        assert not marker.evaluate({"python_version": "3.11", "sys_platform": "linux"})
 
     def test_self_ref_extra_gate_combined_with_dep_marker(self) -> None:
         """The dep marker survives a pure ``extra ==`` self-ref condition.
@@ -449,14 +427,11 @@ class TestExpandExtraRequirements:
             "all": ['mypkg[fast]; extra == "all"'],
             "fast": ["some-dep; sys_platform == 'linux'"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"sys_platform": "linux"})
-        assert not dep.marker.evaluate({"sys_platform": "win32"})
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"sys_platform": "linux"})
+        assert not marker.evaluate({"sys_platform": "win32"})
 
     def test_self_ref_extra_gate_for_other_extra_does_not_activate(self) -> None:
         """A self-ref conditioned on another extra does not activate."""
@@ -493,17 +468,12 @@ class TestExpandExtraRequirements:
             ],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
-        assert dep.marker.evaluate({"python_version": "3.11", "sys_platform": "win32"})
-        assert not dep.marker.evaluate(
-            {"python_version": "3.11", "sys_platform": "linux"}
-        )
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9", "sys_platform": "linux"})
+        assert marker.evaluate({"python_version": "3.11", "sys_platform": "win32"})
+        assert not marker.evaluate({"python_version": "3.11", "sys_platform": "linux"})
 
     def test_self_ref_extra_gate_chain_drops_each_link(self) -> None:
         """A chain of satisfied ``extra ==`` self-refs flattens to a bare dep."""
@@ -526,14 +496,11 @@ class TestExpandExtraRequirements:
             "all": ['mypkg[fast]; (extra == "all") and python_version < "3.10"'],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"python_version": "3.9"})
-        assert not dep.marker.evaluate({"python_version": "3.11"})
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"python_version": "3.9"})
+        assert not marker.evaluate({"python_version": "3.11"})
 
     def test_self_ref_parenthesised_other_extras_do_not_activate(self) -> None:
         """A bracketed disjunction of non-matching ``extra`` clauses is a
@@ -560,14 +527,11 @@ class TestExpandExtraRequirements:
             "all": ['mypkg[fast]; "docs" in extras'],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"extras": frozenset({"docs"})}, context="lock_file")
-        assert not dep.marker.evaluate({"extras": frozenset()}, context="lock_file")
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"extras": frozenset({"docs"})}, context="lock_file")
+        assert not marker.evaluate({"extras": frozenset()}, context="lock_file")
 
     def test_self_ref_env_value_containing_extra_substring_kept(self) -> None:
         """An env value containing ``extra`` remains a residual marker.
@@ -578,14 +542,11 @@ class TestExpandExtraRequirements:
             "all": ['mypkg[fast]; sys_platform == "extraos"'],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate({"sys_platform": "extraos"})
-        assert not dep.marker.evaluate({"sys_platform": "linux"})
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate({"sys_platform": "extraos"})
+        assert not marker.evaluate({"sys_platform": "linux"})
 
     def test_self_ref_extras_set_marker_group_gate_kept(self) -> None:
         """A grouped ``extras`` and environment condition remains intact."""
@@ -593,21 +554,18 @@ class TestExpandExtraRequirements:
             "all": ['mypkg[fast]; ("docs" in extras and python_version < "3.10")'],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
-        assert dep.marker.evaluate(
+
+        marker = _activation_marker(opt)
+
+        assert marker.evaluate(
             {"extras": frozenset({"docs"}), "python_version": "3.9"},
             context="lock_file",
         )
-        assert not dep.marker.evaluate(
+        assert not marker.evaluate(
             {"extras": frozenset(), "python_version": "3.9"},
             context="lock_file",
         )
-        assert not dep.marker.evaluate(
+        assert not marker.evaluate(
             {"extras": frozenset({"docs"}), "python_version": "3.11"},
             context="lock_file",
         )
@@ -630,16 +588,13 @@ class TestExpandExtraRequirements:
             "all": ["mypkg[fast]; sys_platform == extra"],
             "fast": ["some-dep"],
         }
-        dep = next(
-            r
-            for r in expand_extra_requirements(opt, "mypkg", ["all"])
-            if r.name == "some-dep"
-        )
-        assert dep.marker is not None
+
+        marker = _activation_marker(opt)
+
         # packaging reads the RHS variable name as a literal, so the residual
         # sys_platform == "extra" fires only where sys_platform is that string.
-        assert dep.marker.evaluate({"sys_platform": "extra"})
-        assert not dep.marker.evaluate({"sys_platform": "linux"})
+        assert marker.evaluate({"sys_platform": "extra"})
+        assert not marker.evaluate({"sys_platform": "linux"})
 
     def test_self_ref_negated_extra_gate_for_walked_extra_drops(self) -> None:
         """``extra != "all"`` on the walked extra ``all`` is a contradiction,

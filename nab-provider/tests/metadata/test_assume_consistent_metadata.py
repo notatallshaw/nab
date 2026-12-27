@@ -360,14 +360,22 @@ def test_explicit_yank_admission_is_retained_when_reusing_metadata() -> None:
     assert not fetch.index.has_metadata("pkg", "1.0", WINDOWS.metadata_url)
 
 
-def test_listing_replacement_rejects_late_source_publication() -> None:
-    fetch = make_coordinator(
+def _replaced_listing() -> FakeFetchPort:
+    """Serve the first listing with metadata ready for its replacement."""
+    assert LINUX.metadata_url is not None
+    assert WINDOWS.metadata_url is not None
+
+    return make_coordinator(
         [LINUX],
         metadata_by_url={
             LINUX.metadata_url: make_metadata("pkg", "1.0", "old-dep"),
             WINDOWS.metadata_url: make_metadata("pkg", "1.0", "new-dep"),
         },
     )
+
+
+def test_listing_replacement_rejects_late_source_publication() -> None:
+    fetch = _replaced_listing()
     original_read = fetch.index.get_parsed_metadata
 
     def replace_after_read(package: str, version: str, source_text: str) -> None:
@@ -389,13 +397,7 @@ def test_listing_replacement_rejects_late_source_publication() -> None:
 
 
 def test_listing_replaced_before_filter_does_not_receive_a_new_context() -> None:
-    fetch = make_coordinator(
-        [LINUX],
-        metadata_by_url={
-            LINUX.metadata_url: make_metadata("pkg", "1.0", "old-dep"),
-            WINDOWS.metadata_url: make_metadata("pkg", "1.0", "new-dep"),
-        },
-    )
+    fetch = _replaced_listing()
     old = Provider(fetch, target("linux_x86_64"), assume_consistent_metadata=True)
     original_filter = old.filter_distributions
 
@@ -415,13 +417,7 @@ def test_listing_replaced_before_filter_does_not_receive_a_new_context() -> None
 
 
 def test_old_provider_does_not_borrow_a_new_listing_source() -> None:
-    fetch = make_coordinator(
-        [LINUX],
-        metadata_by_url={
-            LINUX.metadata_url: make_metadata("pkg", "1.0", "old-dep"),
-            WINDOWS.metadata_url: make_metadata("pkg", "1.0", "new-dep"),
-        },
-    )
+    fetch = _replaced_listing()
     old = Provider(fetch, target("linux_x86_64"), assume_consistent_metadata=True)
     old.fetch_versions("pkg")
     fetch.index.store_listing("pkg", [WINDOWS])
@@ -441,6 +437,7 @@ def test_index_change_rejects_late_source_publication() -> None:
     assert files is not None
 
     old_context = fetch.index.consistent_metadata_context("pkg", files)
+    assert LINUX.metadata_url is not None
     text = fetch.index.get_metadata("pkg", "1.0", LINUX.metadata_url)
 
     assert text is not None

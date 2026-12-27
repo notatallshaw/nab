@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, overload
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -129,13 +129,21 @@ def append_yanked_file(
     return result
 
 
+@overload
+def mark_yanked(file: WheelFile, *, reason: bool | str) -> YankedWheelFile: ...
+
+
+@overload
+def mark_yanked(file: SdistFile, *, reason: bool | str) -> YankedSdistFile: ...
+
+
 def mark_yanked(
     file: WheelFile | SdistFile, *, reason: bool | str
-) -> WheelFile | SdistFile:
+) -> YankedWheelFile | YankedSdistFile:
     """Copy one record while keeping its integrity tables deferred."""
     raw_hashes = file.raw_hashes()
     hashes = file.hashes if raw_hashes is None else ()
-    result: WheelFile | SdistFile
+    result: YankedWheelFile | YankedSdistFile
     if isinstance(file, WheelFile):
         raw_sidecar = file.raw_sidecar()
         result = YankedWheelFile(

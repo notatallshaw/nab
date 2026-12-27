@@ -46,7 +46,7 @@ def patch_bounds(
 
 def clause_parts(atom: re.Match[str]) -> tuple[str, str, str]:
     """Return one clause's operands and its operator, whitespace normalized."""
-    lhs, op, rhs = atom.group("lhs", "op", "rhs")
+    lhs, op, rhs = atom.groups("")
     return lhs, " ".join(op.split()), rhs
 
 

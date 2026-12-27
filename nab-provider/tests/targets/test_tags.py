@@ -72,7 +72,7 @@ def _free_threaded_host() -> Generator[None, None, None]:
     try:
         with patch(
             "sysconfig.get_config_var",
-            side_effect=lambda name: 1 if name == "Py_GIL_DISABLED" else None,
+            side_effect={"Py_GIL_DISABLED": 1}.get,
         ):
             yield
     finally:
@@ -1649,7 +1649,9 @@ class TestPyPyAbiSelection:
         assert tags.pick([pure, native_none, current, old]) is current
         assert tags.pick([pure, native_none, old, current]) is old
         for tag in tags.ordered:
-            assert tags.rank[tag] == tags.wheel_rank(f"demo-1.0-{tag}.whl")[0]
+            rank = tags.wheel_rank(f"demo-1.0-{tag}.whl")
+            assert rank is not None
+            assert tags.rank[tag] == rank[0]
 
     def test_host_python_preserves_the_actual_pypy_abi(self) -> None:
         host = (Tag("pp311", "pypy311_pp80", "win_amd64"), Tag("py3", "none", "any"))

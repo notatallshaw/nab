@@ -10,13 +10,13 @@ __lazy_modules__ = (
     "packaging.utils",
 )
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 from packaging.markers import Marker
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidName, canonicalize_name
 
-from ..metadata import validate_specifier_versions
+from ..metadata import is_project_table, validate_specifier_versions
 from .pep508 import parse_requirement
 
 if TYPE_CHECKING:
@@ -90,6 +90,10 @@ def parse_project_requirement(
     return req
 
 
+def _is_string_list(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def project_with_static_requires_python(
     data: Mapping[str, object] | None, package: str
 ) -> Mapping[str, object] | None:
@@ -99,8 +103,9 @@ def project_with_static_requires_python(
     responsible for that field.
     """
     project = data.get("project") if data is not None else None
-    if not isinstance(project, dict):
+    if not is_project_table(project):
         return None
+
     name = project.get("name")
     if not isinstance(name, str) or canonicalize_name(name) != canonicalize_name(
         package
@@ -108,12 +113,9 @@ def project_with_static_requires_python(
         return None
 
     dynamic = project.get("dynamic", [])
-    if (
-        not isinstance(dynamic, list)
-        or not all(isinstance(field, str) for field in dynamic)
-        or "requires-python" in dynamic
-    ):
+    if not _is_string_list(dynamic) or "requires-python" in dynamic:
         return None
+
     return project
 
 
@@ -143,7 +145,8 @@ def parse_requirements(strings: Sequence[str], source: str) -> list[Requirement]
 
 def require_string_list(value: object, source: str) -> list[str]:
     """Return a list of dependency strings, rejecting scalar and non-string values."""
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    if not _is_string_list(value):
         msg = f"{source} must be an array of strings"
         raise InvalidProjectRequirementError(msg)
+
     return value

@@ -19,6 +19,7 @@ Invariants:
 from __future__ import annotations
 
 from typing import TypedDict
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given
@@ -107,7 +108,7 @@ def test_build_only_under_build_remote(
         [make_sdist("1.0", package="pkg")],
         sdist_pkg_info=_pkg_info(shape),
         sdist_pyproject=STATIC_PYPROJECT if with_fallback else None,
-        build_sdist=lambda *_args: BUILT,
+        build_sdist=Mock(return_value=BUILT),
     )
     provider = Provider(
         coordinator,

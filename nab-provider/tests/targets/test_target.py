@@ -166,7 +166,7 @@ class TestHostEnvironment:
 
     def test_drops_non_string_values(self) -> None:
         """A source yielding a non-string value contributes nothing for it."""
-        env = host_environment(lambda: {"os_name": "posix", "extras": frozenset()})
+        env = host_environment(lambda: {"os_name": "posix", "extras": frozenset[str]()})
         assert env == {"os_name": "posix"}
 
     def test_defaults_to_the_live_interpreter(self) -> None:

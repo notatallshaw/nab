@@ -588,6 +588,7 @@ include = [
     "nab-candidates/src",
     "nab-candidates/tests",
     "nab-provider/src",
+    "nab-provider/tests",
     "nab-project/src",
     "nab-index/src",
     "nab-index/tests",
@@ -746,6 +747,7 @@ include = [
     "nab-candidates/src/**",
     "nab-index/src/**",
     "nab-markersets/src/**",
+    "nab-provider/src/**",
     "nab-resolver/src/**",
 ]
 
@@ -789,7 +791,13 @@ enable_error_code = [
 ]
 
 [[tool.mypy.overrides]]
-module = ["nab_candidates.*", "nab_index.*", "nab_markersets.*", "nab_resolver.*"]
+module = [
+    "nab_candidates.*",
+    "nab_index.*",
+    "nab_markersets.*",
+    "nab_provider.*",
+    "nab_resolver.*",
+]
 disallow_any_explicit = true
 
 [[tool.mypy.overrides]]
