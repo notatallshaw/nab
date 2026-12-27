@@ -17,11 +17,16 @@ from pathlib import Path
 from types import FunctionType, MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+# Direct script invocations need the checkout root, including under python -I.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from nab._cli.definition import model
 from nab._cli.definition.model import COMMANDS, UNSET, Kind, Opt
 from nab._cli.definition.options import ALL
 from nab_candidates.records import Record, record_fields
 from nab_index.simple.config import IndexConfig
+from tasks.source import parse_module
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -64,7 +69,8 @@ help)``. A trailing ``?`` in ``vtype`` accepts ``None``; ``help`` indexes
 
 def main(argv: list[str] | None = None) -> int:
     """Write or check the generated module, returning the process status."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    description = __doc__.partition("\n")[0] if __doc__ else None
+    parser = argparse.ArgumentParser(description=description)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--write", action="store_true", help="rewrite the module")
     action.add_argument("--check", action="store_true", help="report a stale module")
@@ -254,7 +260,7 @@ def _paths_block() -> str:
 def _summary(module: str, function: str) -> str:
     """Read the command summary without importing the generated tables."""
     path = _ROOT / "src" / Path(*module.split(".")).with_suffix(".py")
-    tree = ast.parse(path.read_bytes(), filename=str(path))
+    tree = parse_module(path)
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == function:
             documentation = ast.get_docstring(node)

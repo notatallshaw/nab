@@ -6,17 +6,12 @@ so these point the checker at synthetic trees that break one rule each.
 
 from __future__ import annotations
 
-import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-
-_PATH = Path(__file__).resolve().parents[1] / "tasks" / "check_boundaries.py"
-_spec = importlib.util.spec_from_file_location("nab_check_boundaries", _PATH)
-assert _spec is not None
-assert _spec.loader is not None
-check_boundaries = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(check_boundaries)
+from tasks import check_boundaries
 
 SUPPORTED_TABLE = """Package with a table.
 
@@ -90,6 +85,14 @@ class FakeWorkspace:
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeWorkspace:
     return FakeWorkspace(tmp_path, monkeypatch)
+
+
+def test_check_boundaries_reads_source_under_optimized_python(tmp_path: Path) -> None:
+    script = Path(check_boundaries.__file__)
+
+    subprocess.run(  # noqa: S603 - the interpreter and checked-in script are fixed
+        [sys.executable, "-I", "-OO", str(script)], cwd=tmp_path, check=True
+    )
 
 
 def test_packages_are_the_ones_the_release_builds() -> None:

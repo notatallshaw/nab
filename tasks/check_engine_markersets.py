@@ -31,6 +31,12 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+# Direct script invocations need the checkout root, including under python -I.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks.source import parse_module
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -103,7 +109,7 @@ class Module:
         self.bindings: dict[str, tuple[str, str]] = {}
         self.top_imports: list[tuple[str, int]] = []
         self.body_refs: set[str] = set()
-        for node in ast.parse(path.read_text("utf-8")).body:
+        for node in parse_module(path).body:
             if isinstance(node, ast.If) and _is_type_checking(node.test):
                 continue
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
