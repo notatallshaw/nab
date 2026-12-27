@@ -17,7 +17,7 @@ __lazy_modules__ = (
     "nab_resolver.types",
 )
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from ..errors import ResolutionInvariantError, ResolutionStalledError
 from ..root import ROOT
@@ -46,15 +46,8 @@ __all__ = [
 ]
 
 
-# Soundness check for try_force_resolution_step: a single-term
-# incompatibility must resolve to >= 2 terms to keep the eliminated
-# package's conditioning.
-_SINGLE_TERM = 1
+# A forced resolution must retain the conditions that ruled out the package.
 _MIN_RESOLVED_TERMS = 2
-
-# Lowest decision level a targeted-backtrack can land above without
-# removing ROOT (decided at level 1 in _add_root_requirements).
-_TARGETED_BT_MIN_LEVEL = 2
 
 # Each resolution step replaces the satisfier's term with terms satisfied
 # strictly earlier, so the most recent satisfier moves down the trail every
@@ -66,9 +59,9 @@ _MIN_CONFLICT_STEPS = 32
 
 
 def conflict_resolution(
-    resolver: Resolver[Any, Any],
-    conflicting_incompatibility: Incompatibility[Any, Any],
-) -> Incompatibility[Any, Any]:
+    resolver: Resolver[PackageType, VersionType],
+    conflict: Incompatibility[PackageType, VersionType],
+) -> Incompatibility[PackageType, VersionType]:
     """Learn a new incompatibility and backjump to the appropriate level.
 
     Implements PubGrub's conflict resolution algorithm: resolve
@@ -82,7 +75,6 @@ def conflict_resolution(
 
     Reference: https://github.com/dart-lang/pub/blob/master/doc/solver.md#conflict-resolution
     """
-    current_incompatibility = conflicting_incompatibility
     is_derived = False
     step_budget = max(
         _MIN_CONFLICT_STEPS,
@@ -90,55 +82,38 @@ def conflict_resolution(
     )
 
     for _ in range(step_budget):
-        if is_terminal_incompatibility(current_incompatibility):
+        if is_terminal_incompatibility(conflict):
             break
 
-        satisfier_result = find_most_recent_satisfier(
-            resolver.solution, current_incompatibility
+        satisfier, term, previous_level = find_most_recent_satisfier(
+            resolver.solution, conflict
         )
-        most_recent_satisfier = satisfier_result[0]
-        most_recent_satisfier_term = satisfier_result[1]
-        previous_satisfier_level = satisfier_result[2]
-
         can_backjump = (
-            most_recent_satisfier.is_decision
-            or previous_satisfier_level != most_recent_satisfier.decision_level
+            satisfier.is_decision or previous_level != satisfier.decision_level
         )
 
         if can_backjump:
-            step = try_force_resolution_step(
-                resolver,
-                current_incompatibility,
-                most_recent_satisfier,
-                most_recent_satisfier_term,
-            )
+            step = try_force_resolution_step(resolver, conflict, satisfier, term)
             if step is not None:
-                (
-                    current_incompatibility,
-                    most_recent_satisfier,
-                    most_recent_satisfier_term,
-                    previous_satisfier_level,
-                ) = step
+                conflict, satisfier, term, previous_level = step
                 is_derived = True
 
         resolver.observer.on_conflict_step(
-            current_incompatibility,
-            satisfier_package=most_recent_satisfier.package,
-            satisfier_is_decision=most_recent_satisfier.is_decision,
-            satisfier_level=most_recent_satisfier.decision_level,
-            previous_level=previous_satisfier_level,
+            conflict,
+            satisfier_package=satisfier.package,
+            satisfier_is_decision=satisfier.is_decision,
+            satisfier_level=satisfier.decision_level,
+            previous_level=previous_level,
             can_backjump=can_backjump,
         )
 
         if can_backjump:
             if is_derived:
-                add_incompatibility(resolver, current_incompatibility)
+                add_incompatibility(resolver, conflict)
                 resolver.stats.incompatibilities_learned += 1
-                resolver.observer.on_learned(current_incompatibility)
+                resolver.observer.on_learned(conflict)
 
-            backjump_target = _backjump_level(
-                resolver, most_recent_satisfier, previous_satisfier_level
-            )
+            backjump_target = _backjump_level(resolver, satisfier, previous_level)
             if backjump_target == 0:
                 break
 
@@ -149,58 +124,48 @@ def conflict_resolution(
 
             # Count only one package per conflict so it gets decided first
             # after restart and its dependencies constrain the culprit.
-            affected_package = most_recent_satisfier.package
             resolver.stats.package_conflict_counts[
-                conflict_credit_target(most_recent_satisfier)
+                conflict_credit_target(satisfier)
             ] += 1
             resolver.priority_epoch += 1
 
             update_culprit_counts(
                 resolver,
-                current_incompatibility,
-                affected_package,
-                most_recent_satisfier,
-                queue_backtrack=backjump_target <= previous_satisfier_level,
+                conflict,
+                satisfier,
+                queue_backtrack=backjump_target <= previous_level,
             )
 
-            return current_incompatibility
+            return conflict
 
         # Can't backjump yet: resolve with the satisfier's cause.
-        cause = most_recent_satisfier.cause
+        cause = satisfier.cause
         if cause is None:
             msg = (
-                f"missing derivation cause for {most_recent_satisfier.package!r} "
-                f"at trail index {most_recent_satisfier.trail_index}"
+                f"missing derivation cause for {satisfier.package!r} "
+                f"at trail index {satisfier.trail_index}"
             )
-            raise ResolutionInvariantError(msg, incompatibility=current_incompatibility)
+            raise ResolutionInvariantError(msg, incompatibility=conflict)
+
         is_derived = True
-
-        resolved_terms = _prior_cause(
-            current_incompatibility,
-            cause,
-            most_recent_satisfier_term.package,
-        )
-
-        current_incompatibility = Incompatibility(
-            resolved_terms,
+        conflict = Incompatibility(
+            _prior_cause(conflict, cause, term.package),
             cause=IncompatibilityCause.DERIVED,
-            cause_left=current_incompatibility,
+            cause_left=conflict,
             cause_right=cause,
         )
 
     else:
         stalled_message = (
             f"Conflict resolution made no progress in {step_budget} steps. "
-            f"This is a resolver bug. Stalled on {current_incompatibility!r}"
+            f"This is a resolver bug. Stalled on {conflict!r}"
         )
-        raise ResolutionStalledError(
-            stalled_message, incompatibility=current_incompatibility
-        )
+        raise ResolutionStalledError(stalled_message, incompatibility=conflict)
 
     from .report import explain_failure  # noqa: PLC0415 - format only terminal proofs.
 
     raise explain_failure(
-        current_incompatibility,
+        conflict,
         resolver.provider.narrow_for_display,
         resolver.format_range,
     )
@@ -234,37 +199,26 @@ def _backjump_level(
 
 
 def update_culprit_counts(
-    resolver: Resolver[Any, Any],
-    incompatibility: Incompatibility[Any, Any],
-    affected_package: Any,
-    satisfier: Assignment[Any, Any],
+    resolver: Resolver[PackageType, VersionType],
+    incompatibility: Incompatibility[PackageType, VersionType],
+    satisfier: Assignment[PackageType, VersionType],
     *,
     queue_backtrack: bool = True,
 ) -> None:
-    """Credit non-affected packages in a learned clause as culprits.
+    """Credit other packages in the conflict and queue repeated culprits."""
+    terms = incompatibility.terms
+    if len(terms) == 1 and satisfier.cause is not None:
+        # The only term is the satisfier's own. Look in its cause for
+        # the earlier decisions that forced it.
+        terms = satisfier.cause.terms
 
-    Modelled on uv's ConflictTracker (PR #9843).  Every non-affected,
-    non-root package in the clause is a culprit; for single-term NO_VERSIONS
-    clauses we walk the satisfier's cause chain instead. Queue culprits
-    crossing ``CULPRIT_THRESHOLD`` unless we just shortened a backjump.
-    """
-    # Dict-as-ordered-set: hash-ordered iteration would make the
-    # targeted-backtrack queue order vary across processes.
-    culprit_packages: dict[Any, None] = {}
-    for term in incompatibility.terms:
+    # Preserve the first mention of each package for the backtrack queue.
+    culprit_packages: dict[PackageType, None] = {}
+    for term in terms:
         package = term.package
-        if package is ROOT or package == affected_package:
+        if package is ROOT or package == satisfier.package:
             continue
         culprit_packages[package] = None
-
-    # Single-term NO_VERSIONS clauses carry the antecedent decisions only
-    # via the satisfier's cause; without this, those decisions go uncredited.
-    if len(incompatibility.terms) == 1 and satisfier.cause is not None:
-        for term in satisfier.cause.terms:
-            package = term.package
-            if package is ROOT or package == affected_package:
-                continue
-            culprit_packages[package] = None
 
     threshold = resolver.CULPRIT_THRESHOLD
     for package in culprit_packages:
@@ -320,20 +274,15 @@ def try_force_resolution_step(
     ]
     | None
 ):
-    """Resolve a single-term NO_VERSIONS clause after a soundness check.
+    """Try to retain the decisions behind a single-term conflict.
 
-    Standard PubGrub backjumps to root for single-term clauses, losing the
-    supporting decisions; resolving once with the satisfier's cause exposes
-    them so later propagation can skip the bad decision.
-
-    Return the clause and its checked satisfier and backjump level.
-    Return ``None`` when the resolved clause collapses to <2 terms (the
-    eliminated package's conditioning would be lost) or when it is not
-    assert-eligible.
+    Resolving once with the satisfier's cause exposes the earlier decisions
+    that ruled out the package. Keep the new clause only when it has at
+    least two terms and still allows an immediate backjump.
     """
     if (
         satisfier.is_decision
-        or len(incompatibility.terms) != _SINGLE_TERM
+        or len(incompatibility.terms) != 1
         or satisfier.cause is None
     ):
         return None
@@ -486,8 +435,6 @@ def is_terminal_incompatibility(
     incompatibility: Incompatibility[PackageType, VersionType],
 ) -> bool:
     """Check whether this incompatibility proves resolution is impossible."""
-    if not incompatibility.terms:
-        return True
     return all(term.package is ROOT for term in incompatibility.terms)
 
 
@@ -529,7 +476,7 @@ def maybe_restart(
         range_type=resolver.range_type,
         contradiction_epoch=resolver.solution.contradiction_epoch + 1,
     )
-    resolver.solution.decide(ROOT, resolver.root_version)
+    resolver.solution.decide_root(resolver.root_version)
     resolver.decision_queue.clear()
     resolver.pending_targeted_backtrack.clear()
     resolver.stats.targeted_backtracks = 0
@@ -567,14 +514,10 @@ def force_targeted_backtrack(
 def apply_targeted_backtrack(
     resolver: Resolver[PackageType, VersionType],
 ) -> PackageType | None:
-    """Backtrack to before the earliest pending-culprit assignment.
+    """Undo the earliest queued assignment that can be removed.
 
-    Picks the smallest decision-level among queued culprits' first assignments
-    (decision OR derivation; derivations count too so propagated culprits in
-    cluster conflicts still trigger a backtrack) and jumps to one before it.
-    Capped at ``MAX_TARGETED_BACKTRACKS`` per restart segment.
-
-    Level-1 assignments are skipped to preserve ROOT.
+    Both decisions and derivations count. Preserve the virtual root and
+    everything it forced at level one.
     """
     if resolver.stats.targeted_backtracks >= resolver.MAX_TARGETED_BACKTRACKS:
         resolver.pending_targeted_backtrack.clear()
@@ -584,12 +527,11 @@ def apply_targeted_backtrack(
     triggering_package: PackageType | None = None
 
     for package in resolver.pending_targeted_backtrack:
-        package_entries = resolver.solution.assignments_for(package)
-        # Use the package's earliest non-level-1 assignment: jumping
-        # further than that would just undo unrelated work.
-        for assignment in package_entries:
-            if assignment.decision_level < _TARGETED_BT_MIN_LEVEL:
+        # Each package's assignments are already in trail order.
+        for assignment in resolver.solution.assignments_for(package):
+            if assignment.decision_level <= 1:
                 continue
+
             candidate = assignment.decision_level - 1
             if candidate < target_level:
                 target_level = candidate
@@ -597,7 +539,7 @@ def apply_targeted_backtrack(
             break
 
     resolver.pending_targeted_backtrack.clear()
-    if triggering_package is None or target_level >= resolver.solution.decision_level:
+    if triggering_package is None:
         return None
 
     resolver.solution.backtrack(target_level)

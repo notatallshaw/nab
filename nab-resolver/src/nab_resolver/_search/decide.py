@@ -14,7 +14,7 @@ __lazy_modules__ = (
     "nab_resolver.types",
 )
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from ..ranges import Range
 from ..types import Incompatibility, IncompatibilityCause, RangeProtocol, Term
@@ -103,8 +103,7 @@ def choose_package_to_decide(
         return (ready_penalty, priority, tiebreak)
 
     if bool(excluded):
-        # The partial solution also holds ROOT, which is always decided.
-        return cast("PackageType", min(undecided, key=sort_key))
+        return min(undecided, key=sort_key)
 
     changed = resolver.solution.take_changed_packages()
     return resolver.decision_queue.pick(
@@ -126,11 +125,7 @@ def prepare_choice(
     if resolver.provider is not hinted_provider:
         resolver.refresh_provider_hint()
 
-    # The virtual root has its own version type but is never a provider choice.
-    current = cast(
-        "RangeProtocol[VersionType]",
-        resolver.solution.get(package, resolver.fold_identity),
-    )
+    current = resolver.solution.get(package, resolver.fold_identity)
     constraint = resolver.constraints.get(package)
     return current if constraint is None else current & constraint
 

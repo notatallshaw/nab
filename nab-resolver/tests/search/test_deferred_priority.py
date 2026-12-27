@@ -61,16 +61,18 @@ def test_empty_exclusions_do_not_recompute_unchanged_priorities() -> None:
 def test_excluded_scan_preserves_changes_for_the_priority_queue() -> None:
     resolver = Resolver(Provider())
     for package in ("a", "b", "c"):
-        term = Term(package, Range.from_versions((1, 2)), positive=True)
+        term: Term[str, int] = Term(package, Range.from_versions((1, 2)))
         cause = Incompatibility([term.negate()], cause=IncompatibilityCause.ROOT)
         resolver.solution.derive(
             term.package, term.constraint, positive=True, cause=cause
         )
+
     assert decide.choose_package_to_decide(resolver, set()) == "a"
 
-    term = Term("b", Range.singleton(2), positive=True)
+    term = Term("b", Range.singleton(2))
     cause = Incompatibility([term.negate()], cause=IncompatibilityCause.ROOT)
     resolver.solution.derive(term.package, term.constraint, positive=True, cause=cause)
+
     assert decide.choose_package_to_decide(resolver, {"a", "b"}) == "c"
     resolver.solution.decide("a", 1)
 
