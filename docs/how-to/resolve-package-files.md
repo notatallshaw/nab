@@ -69,11 +69,15 @@ class Wheels(VersionCandidateCatalogue[VersionCandidate, VersionCandidateMetadat
 
 ## Run the search
 
-| Input         | Purpose                                                                                               |
-| ------------- | ----------------------------------------------------------------------------------------------------- |
-| `roots`       | Request packages and supply their allowed versions.                                                   |
-| `constraints` | Narrow the version bounds if the search needs a package.                                              |
-| `input_pins`  | Retain original exact pins from roots and constraints. Yank admission needs the original declaration. |
+| Input         | Purpose                                                  |
+| ------------- | -------------------------------------------------------- |
+| `roots`       | Request packages and supply their allowed versions.      |
+| `constraints` | Narrow the version bounds if the search needs a package. |
+| `input_pins`  | Retain original exact pins from roots and constraints.   |
+
+Omit `constraints` and `input_pins` when you have none. A range can narrow to a single version
+without an exact pin. Only an original pin or a pin from a selected dependency can permit a yanked
+file.
 
 Use the same package and extra names in these inputs, listings and dependency metadata.
 `VersionCandidate` understands keys such as `renderer[fast]`. If your installer encodes extras
@@ -87,7 +91,6 @@ def resolve(text):
         catalogue,
         roots={canonicalize_name(root.name): root.specifier.to_range()},
         input_pins=(root,) if is_pin(root) else (),
-        constraints={},
         try_live=True,
     ).solve()
 
@@ -170,7 +173,6 @@ solution = PythonFileResolution.from_catalogue(
     catalogue,
     roots={"renderer": requested.specifier.to_range()},
     input_pins=(requested,),
-    constraints={},
     try_live=True,
 ).solve()
 
