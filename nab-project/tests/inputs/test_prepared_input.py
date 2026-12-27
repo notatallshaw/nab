@@ -5,12 +5,18 @@ from pathlib import Path
 import pytest
 
 from nab_project import toml_io
+from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
 from nab_project.inputs import ResolveInputs
+from nab_project.lockfile.evidence import snapshot_inputs
 from nab_project.project_input.document import InputFormat, read_input_document
 from nab_project.project_input.errors import InputChangedError
-from nab_project.project_input.plan import plan_project_inputs
+from nab_project.project_input.plan import (
+    complete_project_requirements,
+    plan_project_inputs,
+)
 from nab_project.project_input.prepared import LocalInputSnapshot, PreparedProjectInput
 from nab_project.project_input.sources import DependencySourceReader
+from nab_provider.targets.model import ResolveTarget
 
 
 def test_views_are_independent_and_do_not_change_normal_source_reads(
@@ -19,17 +25,24 @@ def test_views_are_independent_and_do_not_change_normal_source_reads(
     path = tmp_path / "pyproject.toml"
     path.write_text('[project]\nname="original"\ndependencies=[]\n')
     original = toml_io.load_path(path)
-    document = {"project": {"name": "derived", "dependencies": ["dep"]}}
+    dependencies = ["dep"]
+    document = {"project": {"name": "derived", "dependencies": dependencies}}
     prepared = PreparedProjectInput(
         path, original, document, identity={"lock": "test"}, local_inputs=()
     )
-    document["project"]["dependencies"].append("later")
+
+    dependencies.append("later")
     first = read_input_document(path, project_input=prepared)
-    first["project"]["dependencies"].append("caller-mutation")
-    assert read_input_document(path, project_input=prepared)["project"][
-        "dependencies"
-    ] == ["dep"]
-    assert read_input_document(path)["project"]["name"] == "original"
+    project = toml_io.require_table(first["project"], "[project]")
+    copied = project["dependencies"]
+    assert isinstance(copied, list)
+    copied.append("caller-mutation")
+
+    assert read_input_document(path, project_input=prepared) == {
+        "project": {"name": "derived", "dependencies": ["dep"]}
+    }
+    assert read_input_document(path) == original
+
     with pytest.raises(InputChangedError):
         prepared.read(tmp_path / "different.toml")
     with pytest.raises(ValueError, match="script"):
@@ -176,10 +189,6 @@ def test_watched_local_files_and_configuration_presence_are_checked(
 def test_prepared_identity_and_roots_are_part_of_saved_validation(
     tmp_path: Path,
 ) -> None:
-    from nab_project.inputs import ResolveInputs
-    from nab_project.lockfile.evidence import snapshot_inputs
-    from nab_provider.targets.model import ResolveTarget
-
     path = tmp_path / "pyproject.toml"
     path.write_text('[project]\nname="root"\ndependencies=[]\n')
     original = toml_io.load_path(path)
@@ -193,17 +202,14 @@ def test_prepared_identity_and_roots_are_part_of_saved_validation(
     snapshot = snapshot_inputs(
         path, ResolveInputs(), [ResolveTarget.for_host()], project_input=prepared
     )
-    assert snapshot["prepared-inputs"] == {"lock": "dev"}
+
+    assert snapshot.get("prepared-inputs") == {"lock": "dev"}
     assert snapshot["roots"]["base"] == ["dep"]
 
 
 def test_complete_requirements_bind_extras_and_keep_environment_conditions(
     tmp_path: Path,
 ) -> None:
-    from nab_project.inputs import ResolveInputs
-    from nab_project.project_input.plan import complete_project_requirements
-    from nab_provider.targets.model import ResolveTarget
-
     document = {
         "project": {
             "name": "app",
@@ -219,6 +225,7 @@ def test_complete_requirements_bind_extras_and_keep_environment_conditions(
         "build-system": {"requires": ["backend"]},
         "dependency-groups": {"test": ["pytest"]},
     }
+
     result = complete_project_requirements(
         tmp_path / "pyproject.toml",
         document,
@@ -229,6 +236,7 @@ def test_complete_requirements_bind_extras_and_keep_environment_conditions(
         dependencies=False,
         build_requirements=True,
     )
+
     assert {req.name for req in result} == {"pytest", "extension", "backend"}
     marker = next(req.marker for req in result if req.name == "extension")
     assert marker is not None
@@ -237,11 +245,6 @@ def test_complete_requirements_bind_extras_and_keep_environment_conditions(
 
 
 def test_complete_requirements_refuse_declared_alternatives(tmp_path: Path) -> None:
-    from nab_project.conflicts import ConflictKind, ConflictMember, ConflictSet
-    from nab_project.inputs import ResolveInputs
-    from nab_project.project_input.plan import complete_project_requirements
-    from nab_provider.targets.model import ResolveTarget
-
     document = {"dependency-groups": {"test": ["pytest"], "release": ["twine"]}}
     inputs = ResolveInputs(
         conflicts=(
@@ -253,6 +256,7 @@ def test_complete_requirements_refuse_declared_alternatives(tmp_path: Path) -> N
             ),
         )
     )
+
     with pytest.raises(ValueError, match="mutually exclusive"):
         complete_project_requirements(
             tmp_path / "pyproject.toml",
