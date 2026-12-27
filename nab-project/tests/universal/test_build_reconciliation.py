@@ -33,6 +33,8 @@ from nab_resolver.errors import ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import RangeProtocol, RootRequirement
 
+from .wheels import selected_versions
+
 
 def registry(
     *, shared_older: bool = True, older_dependencies: tuple[str, ...] = ()
@@ -82,6 +84,7 @@ def test_reconcile_shared_transitive_version(
     result = resolve_with_coordinator(
         registry(), targets(), [Requirement("asv")], reconcile_build_variants=reconcile
     )
+
     assert result.success
     linux, regular, threaded = result.target_results
     assert linux.pins["pympler"] == Version("2")
@@ -106,14 +109,8 @@ def test_reconcile_shared_transitive_version(
     assert regular.pins == threaded.pins
     assert "pywin32" not in regular.pins
     lock = build_pylock(build_lock_input(result))
-    for target_result in result.target_results:
-        target = target_result.target
-        selected = list(
-            lock.select(environment=target.marker_env, tags=target.tags.ordered)
-        )
-        assert {
-            str(package.name): package.version for package, _ in selected
-        } == target_result.pins
+    for item in result.target_results:
+        assert selected_versions(lock, item.target) == item.pins
 
 
 def test_reconciliation_retains_no_common_solution_refusal(
@@ -144,7 +141,7 @@ def test_reconciliation_retains_no_common_solution_refusal(
 def test_reconciliation_combines_previously_selected_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = Resolver.resolve
+    original = Resolver[str, Version].resolve
     measurements: dict[str, list[tuple[int, int]]] = {}
 
     def measured(
@@ -180,6 +177,7 @@ def test_reconciliation_combines_previously_selected_versions(
         align_across_targets=False,
         reconcile_build_variants=True,
     )
+
     assert result.success
     assert [item.pins for item in result.target_results] == [
         {"a": Version("1"), "b": Version("1")},
@@ -247,12 +245,8 @@ def test_reconciliation_rechecks_new_patch_boundaries() -> None:
                 python_full_version=patch,
                 spec=PlatformSpec("windows_amd64", free_threaded=free_threaded),
             )
-            selected = {
-                str(package.name): package.version
-                for package, _ in lock.select(
-                    environment=target.marker_env, tags=target.tags.ordered
-                )
-            }
+            selected = selected_versions(lock, target)
+
             assert selected["pympler"] == Version("1")
             assert ("helper" in selected) == (patch == "3.13.1")
 
@@ -260,7 +254,7 @@ def test_reconciliation_rechecks_new_patch_boundaries() -> None:
 def test_reconciliation_stops_immediately_on_a_resource_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = Resolver.resolve
+    original = Resolver[str, Version].resolve
     calls = 0
 
     def limited(
@@ -362,6 +356,7 @@ def test_shared_build_choices_and_host_target_remain_installable(
         [Requirement("helper")],
         reconcile_build_variants=True,
     )
+
     assert result.success
     assert [item.pins for item in result.target_results] == [
         {"helper": Version("1")}
@@ -370,9 +365,4 @@ def test_shared_build_choices_and_host_target_remain_installable(
     assert not caplog.records
     lock = build_pylock(build_lock_input(result))
     for target in selected_targets:
-        selected = list(
-            lock.select(environment=target.marker_env, tags=target.tags.ordered)
-        )
-        assert [
-            (str(package.name), str(package.version)) for package, _ in selected
-        ] == [("helper", "1")]
+        assert selected_versions(lock, target) == {"helper": Version("1")}
