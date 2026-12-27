@@ -15,38 +15,13 @@ from nab_provider.index.files import WheelFile
 from nab_provider.policy import BuildPolicy, ResolutionStrategy
 from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
-from nab_test_support.coordinator import make_coordinator
+from nab_provider.testing import make_coordinator
+
+from .wheels import wheel_index
 
 _PLATFORM_WHEEL_SHA256 = (
     "170f4c280ebc110a306ff320681729df2ce8545154e5c829c1e8b182cf2fff79"
 )
-
-
-def _wheel(
-    package: str,
-    version: str,
-    *,
-    requires_python: str | None = None,
-) -> WheelFile:
-    return WheelFile(
-        filename=f"{package}-{version}-py3-none-any.whl",
-        url=f"https://example.invalid/{package}-{version}.whl",
-        version=version,
-        requires_python=requires_python,
-        has_metadata=True,
-        upload_time=None,
-        hashes=(("sha256", "a" * 64),),
-    )
-
-
-def _metadata(package: str, version: str, *dependencies: str) -> str:
-    """Return wheel metadata with the requested dependencies."""
-    requires_dist = "".join(
-        f"Requires-Dist: {dependency}\n" for dependency in dependencies
-    )
-    return (
-        f"Metadata-Version: 2.1\nName: {package}\nVersion: {version}\n{requires_dist}\n"
-    )
 
 
 @pytest.mark.parametrize(
@@ -66,13 +41,8 @@ def test_overlapping_root_markers_cover_each_python_partition(
     artifact choice is outside the marker invariant.
     """
     versions = ("1.0.0", "1.1.0", "1.2.0")
-    coordinator = make_coordinator(
-        listings={
-            "a": [
-                _wheel("a", version, requires_python=">=3.12") for version in versions
-            ]
-        },
-        auto_metadata=True,
+    coordinator = wheel_index(
+        {"a": dict.fromkeys(versions, ())}, requires_python=">=3.12"
     )
     python = ">=3.12,<3.15"
     targets = Matrix(
@@ -127,26 +97,16 @@ def test_overlapping_root_markers_cover_each_python_partition(
 
 def test_transitive_prerelease_admission_stays_in_its_fork() -> None:
     """Keep explicit prerelease admission local to the matching target."""
-    a = _wheel("a", "1.0.0")
-    c_stable = _wheel("c", "1.0.0")
-    c_beta = _wheel("c", "2.0.0b1")
-    assert a.metadata_url is not None
-    assert c_stable.metadata_url is not None
-    assert c_beta.metadata_url is not None
-    metadata = {
-        a.metadata_url: (
-            "Metadata-Version: 2.1\n"
-            "Name: a\n"
-            "Version: 1.0.0\n"
-            "Requires-Dist: c>=2.0.0b1 ; sys_platform == 'linux'\n"
-            "Requires-Dist: c==1.0.0 ; sys_platform != 'linux'\n\n"
-        ),
-        c_stable.metadata_url: ("Metadata-Version: 2.1\nName: c\nVersion: 1.0.0\n\n"),
-        c_beta.metadata_url: ("Metadata-Version: 2.1\nName: c\nVersion: 2.0.0b1\n\n"),
-    }
-    coordinator = make_coordinator(
-        listings={"a": [a], "c": [c_stable, c_beta]},
-        metadata_by_url=metadata,
+    coordinator = wheel_index(
+        {
+            "a": {
+                "1.0.0": (
+                    "c>=2.0.0b1 ; sys_platform == 'linux'",
+                    "c==1.0.0 ; sys_platform != 'linux'",
+                )
+            },
+            "c": {"1.0.0": (), "2.0.0b1": ()},
+        }
     )
     project_python = ">=3.12"
     witness_python = ">=3.12,<3.13"
@@ -216,30 +176,12 @@ def test_transitive_prerelease_admission_stays_in_its_fork() -> None:
 
 
 def test_conditional_dependency_stays_in_its_package_fork() -> None:
-    a_old = _wheel("a", "1.0.0")
-    a_new = _wheel("a", "2.0.0")
-    b = _wheel("b", "1.0.0")
-    assert a_old.metadata_url is not None
-    assert a_new.metadata_url is not None
-    assert b.metadata_url is not None
-    metadata = {
-        a_old.metadata_url: (
-            "Metadata-Version: 2.1\n"
-            "Name: a\n"
-            "Version: 1.0.0\n"
-            "Requires-Dist: b ; sys_platform == 'linux'\n\n"
-        ),
-        a_new.metadata_url: (
-            "Metadata-Version: 2.1\n"
-            "Name: a\n"
-            "Version: 2.0.0\n"
-            "Requires-Dist: b ; sys_platform == 'linux'\n\n"
-        ),
-        b.metadata_url: "Metadata-Version: 2.1\nName: b\nVersion: 1.0.0\n\n",
-    }
-    coordinator = make_coordinator(
-        listings={"a": [a_old, a_new], "b": [b]},
-        metadata_by_url=metadata,
+    linux_dependency = "b ; sys_platform == 'linux'"
+    coordinator = wheel_index(
+        {
+            "a": {"1.0.0": (linux_dependency,), "2.0.0": (linux_dependency,)},
+            "b": {"1.0.0": ()},
+        }
     )
     project_python = ">=3.12"
     witness_python = ">=3.12,<3.13"
@@ -417,32 +359,24 @@ def test_platform_marked_root_keeps_its_compatible_wheel() -> None:
 def test_platform_and_implementation_forks_keep_transitive_dependencies() -> None:
     """Resolve nested platform and interpreter forks into one lock."""
     python = ">=3.12,<3.13"
-    a1 = _wheel("a", "1.0.0", requires_python=python)
-    a2 = _wheel("a", "2.0.0", requires_python=python)
-    b1 = _wheel("b", "1.0.0", requires_python=python)
-    b2 = _wheel("b", "2.0.0", requires_python=python)
-    c1 = _wheel("c", "1.0.0", requires_python=python)
-    wheels = (a1, a2, b1, b2, c1)
-    assert all(wheel.metadata_url is not None for wheel in wheels)
-    metadata = {
-        a1.metadata_url: _metadata(
-            "a",
-            "1.0.0",
-            "b>=2 ; implementation_name == 'cpython'",
-            "b<2 ; implementation_name == 'pypy'",
-        ),
-        a2.metadata_url: _metadata("a", "2.0.0"),
-        b1.metadata_url: _metadata(
-            "b",
-            "1.0.0",
-            "c ; sys_platform == 'linux' or implementation_name == 'pypy'",
-        ),
-        b2.metadata_url: _metadata("b", "2.0.0"),
-        c1.metadata_url: _metadata("c", "1.0.0"),
-    }
-    coordinator = make_coordinator(
-        listings={"a": [a1, a2], "b": [b1, b2], "c": [c1]},
-        metadata_by_url=metadata,
+    coordinator = wheel_index(
+        {
+            "a": {
+                "1.0.0": (
+                    "b>=2 ; implementation_name == 'cpython'",
+                    "b<2 ; implementation_name == 'pypy'",
+                ),
+                "2.0.0": (),
+            },
+            "b": {
+                "1.0.0": (
+                    "c ; sys_platform == 'linux' or implementation_name == 'pypy'",
+                ),
+                "2.0.0": (),
+            },
+            "c": {"1.0.0": ()},
+        },
+        requires_python=python,
     )
     targets = Matrix(
         python=python,

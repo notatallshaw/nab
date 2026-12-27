@@ -397,9 +397,9 @@ def test_metadata_policy_reaches_the_resolve_and_preserves_source_installation(
             **{name: [file] for name, file in children.items()},
         },
         metadata_by_url={
-            wheel.metadata_url: make_metadata("demo", "1.0", "wheel-dep>=1"),
+            wheel.url + ".metadata": make_metadata("demo", "1.0", "wheel-dep>=1"),
             **{
-                file.metadata_url: make_metadata(name, "1.0")
+                file.url + ".metadata": make_metadata(name, "1.0")
                 for name, file in children.items()
             },
         },
