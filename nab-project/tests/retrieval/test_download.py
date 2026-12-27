@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 from collections.abc import Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -76,10 +76,10 @@ def _index_pin(
 ) -> IndexPin:
     sdist = (
         make_sdist_artifact(name, version, sha256=sdist_sha, size=4)
-        if sdist_sha
+        if sdist_sha is not None
         else None
     )
-    wheels = ()
+    wheels: tuple[WheelArtifact, ...] = ()
     if wheel_sha is not None:
         wheels = (
             make_wheel_artifact(
@@ -104,10 +104,7 @@ class _FakeResponse:
     content: bytes
     status_code: int = 200
     url: str = "https://example.com/"
-
-    @property
-    def headers(self) -> Mapping[str, str]:
-        return {}
+    headers: dict[str, str] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -124,7 +121,6 @@ class _FakeTransport:
         self._responses = responses
         self._status_code = status_code
         self.requested: list[str] = []
-        self.closed = False
         self.close_calls = 0
 
     async def get(
@@ -138,7 +134,6 @@ class _FakeTransport:
 
     async def aclose(self) -> None:
         self.close_calls += 1
-        self.closed = True
 
 
 class TestIterArtifacts:
@@ -150,42 +145,25 @@ class TestIterArtifacts:
             "foo-1.0-py3-none-any.whl",
         ]
 
-    def test_local_pin_skipped(self, tmp_path: Path) -> None:
-        entries = list(
-            iter_artifacts(
-                LockInput(
-                    targets=_one(
-                        {"foo": LocalPin(name="foo", version="1.0", path=str(tmp_path))}
-                    )
-                )
-            )
-        )
-        assert entries == []
+    @pytest.mark.parametrize(
+        "pin",
+        [
+            LocalPin("foo", "1.0", "checkout"),
+            VcsPin(
+                name="foo",
+                version="1.0",
+                repo_url="git+https://x/y.git",
+                bare_repo_url="https://x/y.git",
+                commit_id="a" * 40,
+            ),
+            _index_pin(),
+        ],
+        ids=["local", "vcs", "index-without-files"],
+    )
+    def test_skips_pins_without_downloads(self, pin: PinShape) -> None:
+        lock = LockInput(targets=_one({"foo": pin}))
 
-    def test_vcs_pin_skipped(self) -> None:
-        entries = list(
-            iter_artifacts(
-                LockInput(
-                    targets=_one(
-                        {
-                            "foo": VcsPin(
-                                name="foo",
-                                version="1.0",
-                                repo_url="git+https://x/y.git",
-                                bare_repo_url="https://x/y.git",
-                                commit_id="a" * 40,
-                            ),
-                        }
-                    )
-                )
-            )
-        )
-        assert entries == []
-
-    def test_index_pin_without_artefacts(self) -> None:
-        pin = _index_pin()
-        entries = list(iter_artifacts(LockInput(targets=_one({"foo": pin}))))
-        assert entries == []
+        assert list(iter_artifacts(lock)) == []
 
     def test_universal_unions_every_target(self) -> None:
         linux = _index_pin(name="foo", version="1.0", wheel_sha="a" * 64)
@@ -202,16 +180,31 @@ class TestIterArtifacts:
         ]
 
     def test_universal_dedups_shared_artefact_by_url(self) -> None:
-        shared = _index_pin(name="foo", version="1.0", wheel_sha="a" * 64)
+        first = _index_pin(wheel_sha="A" * 64)
+        second = _index_pin(wheel_sha="a" * 64)
         lock = LockInput(
             targets=_targets(
-                (_target("3.12", "linux_x86_64"), {"foo": shared}),
-                (_target("3.12", "windows_amd64"), {"foo": shared}),
+                (_target("3.12", "linux_x86_64"), {"foo": first}),
+                (_target("3.12", "windows_amd64"), {"foo": second}),
             )
         )
-        assert [e.filename for e in iter_artifacts(lock)] == [
-            "foo-1.0-py3-none-any.whl"
-        ]
+
+        (entry,) = iter_artifacts(lock)
+
+        assert entry.filename == "foo-1.0-py3-none-any.whl"
+        assert entry.digest == "a" * 64
+
+    def test_download_uses_the_first_nonempty_supported_hash(self) -> None:
+        pin = ArchivePin(
+            "foo",
+            "1.0",
+            "https://example.com/foo.tar.gz",
+            (("sha256", ""), ("SHA384", "D" * 96), ("sha512", "e" * 128)),
+        )
+
+        (entry,) = iter_artifacts(LockInput(targets=_one({"foo": pin})))
+
+        assert (entry.hash_algo, entry.digest) == ("sha384", "d" * 96)
 
     def test_universal_skips_local_and_vcs_pins(self, tmp_path: Path) -> None:
         lock = LockInput(
@@ -252,19 +245,18 @@ class TestDownloadLock:
                 "https://example.com/foo-1.0.whl": wheel_bytes,
             }
         )
+
         result = download_lock(
-            LockInput(targets=_one({"foo": pin})),
-            transport,
-            tmp_path,
+            LockInput(targets=_one({"foo": pin})), transport, tmp_path
         )
+
         assert isinstance(result, DownloadResult)
         assert sorted(p.name for p in result.written) == [
             "foo-1.0-py3-none-any.whl",
             "foo-1.0.tar.gz",
         ]
         assert (tmp_path / "foo-1.0.tar.gz").read_bytes() == sdist_bytes
-
-        assert transport.closed
+        assert (tmp_path / "foo-1.0-py3-none-any.whl").read_bytes() == wheel_bytes
         assert transport.close_calls == 1
 
     @pytest.mark.parametrize("limit", [0, -1])
@@ -298,7 +290,6 @@ class TestDownloadLock:
         assert obstruction.read_bytes() == b"preserve me"
 
         assert transport.requested == []
-        assert transport.closed
         assert transport.close_calls == 1
 
     @pytest.mark.parametrize(
@@ -348,6 +339,41 @@ class TestDownloadLock:
         assert transport.requested == []
         assert not output.exists()
 
+    @pytest.mark.parametrize("algorithm", ["sha256", "sha384"])
+    def test_shared_url_requires_consistent_hashes(
+        self, tmp_path: Path, algorithm: str
+    ) -> None:
+        data = b"wheel"
+        digest = hashlib.sha256(data).hexdigest()
+        first = _index_pin(wheel_sha=digest)
+        (wheel,) = first.wheels
+
+        # Change just the recorded digest or just the algorithm.
+        second = "b" * 64 if algorithm == "sha256" else digest
+        other = WheelArtifact(wheel.filename, wheel.url, ((algorithm, second),))
+        lock = LockInput(
+            targets=_targets(
+                (_target("3.12", "linux_x86_64"), {"foo": first}),
+                (
+                    _target("3.12", "windows_amd64"),
+                    {"foo": first.replace(wheels=(other,))},
+                ),
+            )
+        )
+        transport = _FakeTransport({wheel.url: data})
+        output = tmp_path / "output"
+
+        # A caller may start using the first entry before reading the next one.
+        with pytest.raises(DownloadError, match="same URL"):
+            next(iter_artifacts(lock))
+
+        with pytest.raises(DownloadError, match="same URL"):
+            download_lock(lock, transport, output)
+
+        assert not output.exists()
+        assert transport.requested == []
+        assert transport.close_calls == 1
+
     @pytest.mark.parametrize(
         "second_filename",
         ["foo-1.0-py3-none-any.whl", "FOO-1.0-py3-none-any.whl"],
@@ -361,7 +387,7 @@ class TestDownloadLock:
             "1.0",
             sha256="a" * 64,
             size=4,
-            url=f"https://example.com/{'foo'}-{'1.0'}.whl",
+            url="https://example.com/foo-1.0.whl",
         )
         second = WheelArtifact(
             filename=second_filename,
@@ -380,7 +406,6 @@ class TestDownloadLock:
         assert list(tmp_path.iterdir()) == [existing]
 
         assert transport.requested == []
-        assert transport.closed
         assert transport.close_calls == 1
 
     def test_build_wheel_cache_refetches_a_changed_artifact(
@@ -432,8 +457,9 @@ class TestDownloadLock:
                 build_wheel_cache=cache,
             )
 
+    @pytest.mark.parametrize("same_url", [False, True], ids=["mirror", "same-url"])
     def test_offline_download_uses_local_copy_with_matching_hash(
-        self, tmp_path: Path
+        self, tmp_path: Path, *, same_url: bool
     ) -> None:
         content = b"mirrored wheel"
         digest = hashlib.sha256(content).hexdigest()
@@ -442,7 +468,7 @@ class TestDownloadLock:
         source.write_bytes(content)
         local = WheelArtifact(
             filename=source.name,
-            url=source.as_uri(),
+            url=remote.url if same_url else source.as_uri(),
             hashes=remote.hashes,
             local_path=source,
         )
@@ -458,34 +484,35 @@ class TestDownloadLock:
         assert result.written[0].read_bytes() == content
         assert transport.requested == []
 
-    def test_idempotent_skip_when_sha_matches(self, tmp_path: Path) -> None:
-        wheel_bytes = b"BYTES"
-        wheel_sha = hashlib.sha256(wheel_bytes).hexdigest()
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(wheel_bytes)
-        pin = _index_pin(wheel_sha=wheel_sha)
-        transport = _FakeTransport({"https://example.com/foo-1.0.whl": wheel_bytes})
-        result = download_lock(
-            LockInput(targets=_one({"foo": pin})),
-            transport,
-            tmp_path,
-        )
-        assert result.written == ()
-        assert len(result.skipped) == 1
-        assert transport.requested == []
+    @pytest.mark.parametrize("uppercase", [False, True])
+    @pytest.mark.parametrize(
+        "existing", [None, b"wheel", b"other"], ids=["missing", "matching", "stale"]
+    )
+    def test_existing_wheel_and_digest_case(
+        self, tmp_path: Path, existing: bytes | None, uppercase: bool
+    ) -> None:
+        data = b"wheel"
+        digest = hashlib.sha256(data).hexdigest()
+        pin = _index_pin(wheel_sha=digest.upper() if uppercase else digest)
+        (wheel,) = pin.wheels
+        target = tmp_path / wheel.filename
+        if existing is not None:
+            target.write_bytes(existing)
 
-    def test_overwrites_when_existing_hash_differs(self, tmp_path: Path) -> None:
-        wheel_bytes = b"NEW"
-        wheel_sha = hashlib.sha256(wheel_bytes).hexdigest()
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(b"OLD")
-        pin = _index_pin(wheel_sha=wheel_sha)
-        transport = _FakeTransport({"https://example.com/foo-1.0.whl": wheel_bytes})
+        transport = _FakeTransport({wheel.url: data})
         result = download_lock(
-            LockInput(targets=_one({"foo": pin})),
-            transport,
-            tmp_path,
+            LockInput(targets=_one({"foo": pin})), transport, tmp_path
         )
-        assert (tmp_path / "foo-1.0-py3-none-any.whl").read_bytes() == wheel_bytes
-        assert len(result.written) == 1
+
+        assert target.read_bytes() == data
+        if existing == data:
+            assert result.skipped == (target,)
+            assert result.written == ()
+            assert transport.requested == []
+        else:
+            assert result.skipped == ()
+            assert result.written == (target,)
+            assert transport.requested == [wheel.url]
 
     def test_interrupted_write_leaves_no_partial_at_target(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -510,47 +537,14 @@ class TestDownloadLock:
         assert not (tmp_path / "foo-1.0-py3-none-any.whl").exists()
         assert list(tmp_path.iterdir()) == []
 
-    def test_uppercase_recorded_digest_verifies(self, tmp_path: Path) -> None:
-        wheel_bytes = b"WHEELDATA"
-        wheel_sha = hashlib.sha256(wheel_bytes).hexdigest().upper()
-        pin = _index_pin(wheel_sha=wheel_sha)
-        transport = _FakeTransport({"https://example.com/foo-1.0.whl": wheel_bytes})
-        result = download_lock(
-            LockInput(targets=_one({"foo": pin})),
-            transport,
-            tmp_path,
-        )
-        assert len(result.written) == 1
-        assert (tmp_path / "foo-1.0-py3-none-any.whl").read_bytes() == wheel_bytes
-
-    def test_idempotent_skip_with_uppercase_recorded_digest(
-        self, tmp_path: Path
-    ) -> None:
-        wheel_bytes = b"BYTES"
-        wheel_sha = hashlib.sha256(wheel_bytes).hexdigest().upper()
-        (tmp_path / "foo-1.0-py3-none-any.whl").write_bytes(wheel_bytes)
-        pin = _index_pin(wheel_sha=wheel_sha)
-        transport = _FakeTransport({"https://example.com/foo-1.0.whl": wheel_bytes})
-        result = download_lock(
-            LockInput(targets=_one({"foo": pin})),
-            transport,
-            tmp_path,
-        )
-        assert result.written == ()
-        assert len(result.skipped) == 1
-        assert transport.requested == []
-
     def test_sha_mismatch_raises(self, tmp_path: Path) -> None:
-        wheel_bytes = b"REAL"
-        pin = _index_pin(wheel_sha="0" * 64)  # advertised sha is wrong
-        transport = _FakeTransport({"https://example.com/foo-1.0.whl": wheel_bytes})
+        pin = _index_pin(wheel_sha="0" * 64)
+        transport = _FakeTransport({pin.wheels[0].url: b"REAL"})
+
         with pytest.raises(DownloadError, match="sha256 mismatch"):
-            download_lock(
-                LockInput(targets=_one({"foo": pin})),
-                transport,
-                tmp_path,
-            )
-        assert transport.closed
+            download_lock(LockInput(targets=_one({"foo": pin})), transport, tmp_path)
+
+        assert not list(tmp_path.iterdir())
         assert transport.close_calls == 1
 
     def test_http_error_becomes_download_error(self, tmp_path: Path) -> None:
@@ -572,36 +566,32 @@ class TestDownloadLock:
         fail_pin = _index_pin(name="fail", wheel_sha="0" * 64)
         slow_pin = _index_pin(name="slow", wheel_sha="a" * 64)
 
-        cancelled = asyncio.Event()
+        events: list[str] = []
 
-        class _MixedTransport:
-            def __init__(self) -> None:
-                self.closed = False
-                self.close_calls = 0
-                self.requested: list[str] = []
-
+        class MixedTransport(_FakeTransport):
+            @override
             async def get(
                 self,
                 url: str,
                 *,
                 headers: dict[str, str] | None = None,
             ) -> _FakeResponse:
-                del headers
-                self.requested.append(url)
                 if "fail" in url:
-                    return _FakeResponse(content=b"REAL", url=url)
+                    return await super().get(url, headers=headers)
+
                 try:
                     await asyncio.sleep(60)
                 except asyncio.CancelledError:
-                    cancelled.set()
+                    events.append("cancel")
                     raise
-                return _FakeResponse(content=b"slow", url=url)  # pragma: no cover
+                pytest.fail("the slow download was not cancelled")
 
+            @override
             async def aclose(self) -> None:
-                self.close_calls += 1
-                self.closed = True
+                events.append("close")
+                await super().aclose()
 
-        transport = _MixedTransport()
+        transport = MixedTransport({fail_pin.wheels[0].url: b"REAL"})
         with pytest.raises(DownloadError, match="sha256 mismatch"):
             download_lock(
                 LockInput(targets=_one({"fail": fail_pin, "slow": slow_pin})),
@@ -609,9 +599,8 @@ class TestDownloadLock:
                 tmp_path,
                 max_concurrency=2,
             )
-        assert cancelled.is_set()
 
-        assert transport.closed
+        assert events == ["cancel", "close"]
         assert transport.close_calls == 1
 
     def test_creates_output_dir(self, tmp_path: Path) -> None:
@@ -870,9 +859,11 @@ def test_download_from_a_running_event_loop(tmp_path: Path) -> None:
         result = download_lock(
             LockInput(targets=_one({"foo": pin})), transport, tmp_path
         )
+
         assert result.written == (tmp_path / wheel.filename,)
 
     asyncio.run(download())
+
     assert (tmp_path / wheel.filename).read_bytes() == payload
     assert transport.close_calls == 1
 

@@ -18,7 +18,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_candidates.records import HashableRecord, Record, replace_record
-from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
+from nab_provider.index.hashes import select_artifact_hash
 from nab_provider.value import FACTORY, FactoryDefault, factory_value
 
 from .errors import LockValidationError, MissingHashError
@@ -81,10 +81,9 @@ LOCK_VERSION = "1.0"
 def _require_primary_digest(
     hashes: tuple[tuple[str, str], ...], artifact: str
 ) -> tuple[str, str]:
-    by_algo = dict(hashes)
-    for algo in ACCEPTED_HASH_ALGORITHMS:
-        if algo in by_algo:
-            return algo, by_algo[algo]
+    selected = select_artifact_hash(hashes)
+    if selected is not None:
+        return selected
 
     msg = f"{artifact} has no acceptable hash"
     raise MissingHashError(msg)
@@ -128,7 +127,7 @@ class _FileArtifact(HashableRecord):
 
     @property
     def primary_digest(self) -> tuple[str, str]:
-        """Return ``(algo, digest)`` for the first acceptable algorithm present."""
+        """Return the preferred algorithm and its lowercase, nonempty digest."""
         return _require_primary_digest(self.hashes, self.filename)
 
 
@@ -342,7 +341,7 @@ class ArchivePin(HashableRecord):
 
     @property
     def primary_digest(self) -> tuple[str, str]:
-        """Return ``(algo, digest)`` for the first acceptable algorithm present."""
+        """Return the preferred algorithm and its lowercase, nonempty digest."""
         return _require_primary_digest(self.hashes, f"{self.name} archive")
 
 
