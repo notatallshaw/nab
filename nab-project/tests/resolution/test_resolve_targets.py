@@ -12,15 +12,16 @@ import logging
 import shutil
 import subprocess
 import tarfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from unittest.mock import patch
 
 import pytest
 from packaging.markers import Marker
-from packaging.pylock import PylockSelectError
+from packaging.pylock import PackageWheel, PylockSelectError
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -86,6 +87,7 @@ from nab_provider.sources.model import ArchiveSource, LocalSource, VcsSource
 from nab_provider.sources.vcs_admission import UnsupportedVcsError, VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsRequest
 from nab_provider.stats import ProviderStats
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.markers import (
     DependencyMarkerEvaluator,
     dependency_marker_holds,
@@ -96,6 +98,7 @@ from nab_provider.targets.matrix import (
 from nab_provider.targets.model import (
     ResolveTarget,
 )
+from nab_provider.targets.selectors import marker_variables
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import FakeFetchPort, make_metadata, make_sdist, make_wheel
 from nab_resolver.diagnostics import error_message
@@ -103,14 +106,16 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.resolver import Resolver
 from nab_test_support.archives import build_tarball
 from nab_test_support.coordinator import make_coordinator
-
-from ..vcs_fixtures import cached_git_checkout
+from nab_test_support.git import GitCall, cached_git_checkout, record_git
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Generator, Mapping, Sequence
     from collections.abc import Set as AbstractSet
+    from typing import TypeVar
 
     from nab_provider.sources.vcs_request import VcsClone
+
+    _PreparedListing = TypeVar("_PreparedListing")
 
 
 def _make_wheel(
@@ -136,9 +141,9 @@ def _reqs(*texts: str) -> list[Requirement]:
     return [Requirement(text) for text in texts]
 
 
-def _no_build(**kwargs: object) -> ResolveInputs:
-    """Settings that never build, so a test resolve stays offline."""
-    return ResolveInputs(build_policy=BuildPolicy.NEVER, **kwargs)  # type: ignore[arg-type]
+def _no_build() -> ResolveInputs:
+    """Use fresh settings that refuse source builds."""
+    return ResolveInputs(build_policy=BuildPolicy.NEVER)
 
 
 def _settings(
@@ -229,12 +234,10 @@ def test_default_root_evaluator_is_shared_only_within_one_resolve(
     result = resolve_with_coordinator(
         coordinator, targets, requirements, inputs=_no_build(), marker_holds=custom
     )
+
     assert result.success
     assert all(not row.pins for row in result.target_results)
-    assert {environment["python_version"] for environment in received} == {
-        "3.11",
-        "3.12",
-    }
+    assert received == [target.marker_env for target in targets]
     assert len(owners) == 2
     assert len(converted) == 2
 
@@ -444,14 +447,19 @@ class TestConflictForkResolve:
             ResolveFork((("group", "black23"),), tuple(_reqs("black==23.12"))),
         ]
 
-    def test_forks_produce_separate_per_label_pins(self) -> None:
+    def _resolve_black(self) -> ResolveResult:
         result = resolve_with_coordinator(
             self._black_coordinator(),
             _one_target(),
             forks=self._black_forks(),
             inputs=_no_build(),
         )
-        assert result.success
+        result.raise_for_failure()
+        return result
+
+    def test_forks_produce_separate_per_label_pins(self) -> None:
+        result = self._resolve_black()
+
         by_label = {tr.target.label: tr.pins for tr in result.target_results}
         assert by_label == {
             "py311-linux_x86_64-group-black22": {"black": Version("22.1")},
@@ -459,24 +467,22 @@ class TestConflictForkResolve:
         }
 
     def test_declared_conflict_lock_validates_and_marks_forks(self) -> None:
-        result = resolve_with_coordinator(
-            self._black_coordinator(),
-            _one_target(),
-            forks=self._black_forks(),
-            inputs=_no_build(),
-        )
         lock_input = build_lock_input(
-            result,
-            inputs=_no_build(conflicts=(_group_set("black22", "black23"),)),
+            self._resolve_black(),
+            inputs=ResolveInputs(
+                build_policy=BuildPolicy.NEVER,
+                conflicts=(_group_set("black22", "black23"),),
+            ),
             dependency_groups=("black22", "black23"),
         )
-        # Must not raise DisjointnessError: the conflict prunes the
-        # both-groups-selected context where the two entries collide.
+
+        # The declared conflict excludes the only selection that installs both.
         pylock = build_pylock(lock_input)
         black = sorted(
             (p for p in pylock.packages if str(p.name) == "black"),
             key=lambda p: str(p.version),
         )
+
         assert [str(p.version) for p in black] == ["22.1", "23.12"]
         assert '"black22" in dependency_groups' in str(black[0].marker)
         assert '"black23" in dependency_groups' in str(black[1].marker)
@@ -484,14 +490,8 @@ class TestConflictForkResolve:
     def test_same_lock_without_conflict_declaration_is_ambiguous(self) -> None:
         # Identical fork pins, but no conflict declared: the installer
         # could select both groups, so the two black entries collide.
-        result = resolve_with_coordinator(
-            self._black_coordinator(),
-            _one_target(),
-            forks=self._black_forks(),
-            inputs=_no_build(),
-        )
         lock_input = build_lock_input(
-            result,
+            self._resolve_black(),
             dependency_groups=("black22", "black23"),
         )
         with pytest.raises(DisjointnessError, match="black"):
@@ -501,15 +501,11 @@ class TestConflictForkResolve:
         # The same undeclared collision, but the groups come from
         # default-groups rather than the CLI selection.  A default
         # install activates both, so the validator must still see it.
-        result = resolve_with_coordinator(
-            self._black_coordinator(),
-            _one_target(),
-            forks=self._black_forks(),
-            inputs=_no_build(),
-        )
         lock_input = build_lock_input(
-            result,
-            inputs=_no_build(default_groups=("black22", "black23")),
+            self._resolve_black(),
+            inputs=ResolveInputs(
+                build_policy=BuildPolicy.NEVER, default_groups=("black22", "black23")
+            ),
         )
         with pytest.raises(DisjointnessError, match="black"):
             build_pylock(lock_input)
@@ -518,23 +514,20 @@ class TestConflictForkResolve:
         # Two forks of the one (python, platform) target must collapse to
         # a single top-level environment with no membership clause: that
         # field declares the platform universe, not the group selection.
-        result = resolve_with_coordinator(
-            self._black_coordinator(),
-            _one_target(),
-            forks=self._black_forks(),
-            inputs=_no_build(),
-        )
         lock_input = build_lock_input(
-            result,
-            inputs=_no_build(conflicts=(_group_set("black22", "black23"),)),
+            self._resolve_black(),
+            inputs=ResolveInputs(
+                build_policy=BuildPolicy.NEVER,
+                conflicts=(_group_set("black22", "black23"),),
+            ),
             dependency_groups=("black22", "black23"),
         )
-        assert len(lock_input.environments) == 1
-        env_str = str(lock_input.environments[0])
+
+        (environment,) = lock_input.environments
+        env_str = str(environment)
         assert "in dependency_groups" not in env_str
         assert "in extras" not in env_str
-        # The environment is declared from the markers the resolve read.
-        # Neither fork read any, so only the always-declared axes remain.
+        # Neither fork reads any markers, so only the mandatory axes remain.
         assert env_str == (
             'python_version == "3.11" and sys_platform == "linux"'
             ' and platform_machine == "x86_64"'
@@ -551,11 +544,27 @@ class TestConflictForkResolve:
         reveals whether the first fork's pins were threaded forward.
         """
         seen: list[dict[str, Version]] = []
-        real_run_pass = engine_mod._run_pass
 
-        def spy(*args: object) -> object:
-            seen.append(dict(args[4]))  # type: ignore[call-overload]
-            return real_run_pass(*args)  # type: ignore[arg-type]
+        def spy(
+            targets: Sequence[ResolveTarget],
+            requirements: Sequence[Requirement],
+            constraints: Sequence[Requirement],
+            settings: EngineSettings,
+            preferences: Mapping[str, Version],
+            contexts: InstallContexts | None = None,
+            *,
+            parent_result: TargetResult | None = None,
+        ) -> list[TargetResult]:
+            seen.append(dict(preferences))
+            return _run_pass(
+                targets,
+                requirements,
+                constraints,
+                settings,
+                preferences,
+                contexts,
+                parent_result=parent_result,
+            )
 
         with patch.object(engine_mod, "_run_pass", spy):
             result = resolve_with_coordinator(
@@ -565,6 +574,7 @@ class TestConflictForkResolve:
                 inputs=_no_build(),
                 align_across_targets=align_across_targets,
             )
+
         assert result.success
         return seen
 
@@ -630,14 +640,16 @@ class TestConflictForkBaseNames:
         )
         lock_input = build_lock_input(
             result,
-            inputs=_no_build(conflicts=(_extra_set("cpu", "gpu"),)),
+            inputs=ResolveInputs(
+                build_policy=BuildPolicy.NEVER, conflicts=(_extra_set("cpu", "gpu"),)
+            ),
             extras=("cpu", "gpu"),
         )
         pylock = build_pylock(lock_input)
         by_name = {str(p.name): p for p in pylock.packages}
-        env = dict(result.target_results[0].target.marker_env)
-        neither = {**env, "extras": frozenset()}
-        cpu = {**env, "extras": frozenset({"cpu"})}
+        neither = result.target_results[0].target.env_with_membership()
+        cpu = neither.copy()
+        cpu["extras"] = frozenset({"cpu"})
 
         accel = by_name["accel"]
         assert accel.marker is not None
@@ -648,14 +660,8 @@ class TestConflictForkBaseNames:
         base = by_name["base"]
         assert base.marker is None or base.marker.evaluate(neither)
 
-    def test_member_only_dep_across_two_sets_keeps_membership_or(self) -> None:
-        """Two engaged sets x one member-only dep present in all four forks.
-
-        Tests the conflicts.md claim that "When a single dependency is
-        required by every member of two or more engaged sets at once, its
-        marker is the conjunction across those sets" by checking the
-        emitted marker references every one of the four memberships.
-        """
+    def test_dependency_requires_both_an_extra_and_a_group(self) -> None:
+        """The dependency is present in four forks and absent from the base pass."""
         coordinator = make_coordinator(
             listings={
                 "base": [_make_wheel("1.0", package="base")],
@@ -664,14 +670,12 @@ class TestConflictForkBaseNames:
             auto_metadata=True,
         )
 
-        # cpu x mon, cpu x debug, gpu x mon, gpu x debug = 4 forks, each
-        # pulling crossdep; base is the only true base-pass dep.
-        both = tuple(_reqs("base", "crossdep"))
+        requirements = tuple(_reqs("base", "crossdep"))
+        extras = ("cpu", "gpu")
+        groups = ("mon", "debug")
         forks = [
-            ResolveFork((("extra", "cpu"), ("group", "mon")), both),
-            ResolveFork((("extra", "cpu"), ("group", "debug")), both),
-            ResolveFork((("extra", "gpu"), ("group", "mon")), both),
-            ResolveFork((("extra", "gpu"), ("group", "debug")), both),
+            ResolveFork((("extra", extra), ("group", group)), requirements)
+            for extra, group in itertools.product(extras, groups)
         ]
         result = resolve_with_coordinator(
             coordinator,
@@ -682,42 +686,36 @@ class TestConflictForkBaseNames:
         )
         assert result.success
 
-        lock_input = build_lock_input(
-            result,
-            inputs=_no_build(
-                conflicts=(
-                    _extra_set("cpu", "gpu"),
-                    _group_set("mon", "debug"),
-                )
-            ),
-            extras=("cpu", "gpu"),
-            dependency_groups=("mon", "debug"),
+        inputs = ResolveInputs(
+            build_policy=BuildPolicy.NEVER,
+            conflicts=(_extra_set(*extras), _group_set(*groups)),
         )
-        pylock = build_pylock(lock_input)
-        crossdep = next(p for p in pylock.packages if str(p.name) == "crossdep")
-
-        # The marker must reference every membership clause; the empty
-        # selection must not install, but any single (extra, group) pair
-        # in the cartesian product must.
-        marker_text = str(crossdep.marker)
-        for clause in (
-            '"cpu" in extras',
-            '"gpu" in extras',
-            '"mon" in dependency_groups',
-            '"debug" in dependency_groups',
-        ):
-            assert clause in marker_text
-
-        env = dict(result.target_results[0].target.marker_env)
-        none = {**env, "extras": frozenset(), "dependency_groups": frozenset()}
+        lock = build_pylock(
+            build_lock_input(
+                result, inputs=inputs, extras=extras, dependency_groups=groups
+            )
+        )
+        crossdep = next(
+            package for package in lock.packages if package.name == "crossdep"
+        )
         assert crossdep.marker is not None
-        assert not crossdep.marker.evaluate(none)
-        for extras, groups in (
-            (frozenset({"cpu"}), frozenset({"mon"})),
-            (frozenset({"gpu"}), frozenset({"debug"})),
-        ):
-            ctx = {**env, "extras": extras, "dependency_groups": groups}
-            assert crossdep.marker.evaluate(ctx)
+        marker = str(crossdep.marker)
+        for name in extras:
+            assert f'"{name}" in extras' in marker
+        for name in groups:
+            assert f'"{name}" in dependency_groups' in marker
+
+        target = result.target_results[0].target
+        for extra, group in itertools.product((None, *extras), (None, *groups)):
+            env = target.env_with_membership()
+            if extra is not None:
+                env["extras"] = frozenset({extra})
+            if group is not None:
+                env["dependency_groups"] = frozenset({group})
+
+            assert crossdep.marker.evaluate(env) is (
+                extra is not None and group is not None
+            )
 
     def test_base_pass_failure_fails_the_result(self) -> None:
         # The base requirement cannot resolve (no such version), so the
@@ -825,8 +823,9 @@ class TestTwoConflictSetsPartialInstall:
         pylock = build_pylock(
             build_lock_input(
                 result,
-                inputs=_no_build(
-                    conflicts=(_extra_set("a1", "a2"), _extra_set(*b_members))
+                inputs=ResolveInputs(
+                    build_policy=BuildPolicy.NEVER,
+                    conflicts=(_extra_set("a1", "a2"), _extra_set(*b_members)),
                 ),
                 extras=("a1", "a2", "b1", "b2"),
             )
@@ -835,7 +834,9 @@ class TestTwoConflictSetsPartialInstall:
         return {
             f"{pkg.name}=={pkg.version}"
             for pkg, _ in pylock.select(
-                environment=dict(result.target_results[0].target.marker_env),  # type: ignore[arg-type]
+                environment=marker_environment(
+                    result.target_results[0].target.marker_env
+                ),
                 extras=extras,
                 dependency_groups=(),
             )
@@ -952,7 +953,10 @@ class TestDroppedMembershipMarkerWarnedOnce:
                 self._two_targets(),
                 forks=forks,
                 base_requirements=plain,
-                inputs=_no_build(constraints=('base<2.0 ; extra == "test"',)),
+                inputs=ResolveInputs(
+                    build_policy=BuildPolicy.NEVER,
+                    constraints=('base<2.0 ; extra == "test"',),
+                ),
             )
         assert result.success
         warned = [
@@ -964,46 +968,35 @@ class TestDroppedMembershipMarkerWarnedOnce:
         assert warned[0].startswith("Constraint 'base<2.0; extra == \"test\"'")
 
 
-class TestDirectPackages:
-    """The direct set handed to the provider: the canonical names of the
-    root requirements this target kept."""
+@pytest.mark.parametrize(
+    ("roots", "expected"),
+    [
+        (("My_Pkg", "Other-Pkg"), {"my-pkg", "other-pkg"}),
+        (("pkg>=1.0",), {"pkg"}),
+        (('pywin32; sys_platform == "win32"',), set()),
+        (('pywin32; sys_platform == "linux"',), {"pywin32"}),
+        (("pkg[foo]",), {"pkg"}),
+    ],
+    ids=["normalized", "specifier", "inactive", "active", "extra-proxy"],
+)
+def test_provider_receives_only_active_direct_names(
+    roots: tuple[str, ...], expected: set[str]
+) -> None:
+    coordinator = make_coordinator(listings={}, auto_metadata=True)
 
-    def _direct_packages(self, *texts: str) -> frozenset[str]:
-        """The ``direct_packages`` a resolve of ``texts`` hands the provider."""
-        coordinator = make_coordinator(listings={}, auto_metadata=True)
-        with (
-            patch.object(engine_mod, "Provider") as provider_cls,
-            patch.object(engine_mod, "Resolver") as resolver_cls,
-            patch.object(engine_mod, "build_target_lock"),
-        ):
-            resolver_cls.return_value.resolve.return_value = {}
-            _resolve_one_target(
-                _linux_311(), _reqs(*texts), (), _settings(coordinator), {}
-            )
-        direct: frozenset[str] = provider_cls.call_args.kwargs["direct_packages"]
-        return direct
+    with (
+        patch.object(
+            engine_mod,
+            "Provider",
+            autospec=True,
+            side_effect=RuntimeError("stop at provider construction"),
+        ) as provider,
+        pytest.raises(RuntimeError, match="stop at provider construction"),
+    ):
+        _resolve_one_target(_linux_311(), _reqs(*roots), (), _settings(coordinator), {})
 
-    def test_simple_names_canonicalized(self) -> None:
-        """Names are lowercased and underscores become hyphens."""
-        assert self._direct_packages("My_Pkg", "Other-Pkg") == {"my-pkg", "other-pkg"}
-
-    def test_specifier_stripped(self) -> None:
-        """The version specifier should not appear in the name set."""
-        assert self._direct_packages("pkg>=1.0,<2.0") == {"pkg"}
-
-    def test_marker_decides_whether_a_name_is_direct(self) -> None:
-        """The set comes from the marker-filtered requirements.
-
-        A win32-gated requirement is direct on a Windows target and gone
-        on a Linux one, because that is exactly the set the resolve was
-        handed.
-        """
-        assert self._direct_packages('pywin32; sys_platform == "win32"') == frozenset()
-        assert self._direct_packages('pywin32; sys_platform == "linux"') == {"pywin32"}
-
-    def test_extras_proxy_key_is_not_a_direct_name(self) -> None:
-        """``pkg[foo]`` is a proxy key, not a package of its own."""
-        assert self._direct_packages("pkg[foo]") == {"pkg"}
+    provider.assert_called_once()
+    assert provider.call_args.kwargs["direct_packages"] == expected
 
 
 class TestLowestDirectAcrossTargets:
@@ -1155,17 +1148,6 @@ class TestMatrixPerTargetWheelDivergence:
 class TestMatrixMetadataReadGranularity:
     """Metadata is fetched per wheel URL and per sdist archive URL."""
 
-    def _wheel(self, tag: str) -> WheelFile:
-        """A ``pkg`` 1.0 wheel tagged ``tag``, advertising a sidecar."""
-        return WheelFile(
-            filename=f"pkg-1.0-{tag}.whl",
-            url=f"https://example.com/pkg-1.0-{tag}.whl",
-            version="1.0",
-            requires_python=None,
-            has_metadata=True,
-            upload_time=None,
-        )
-
     def _resolve_three_targets(self, coordinator: FakeFetchPort) -> None:
         """Resolve ``pkg`` for 3.11 through 3.13 on one platform, and expect success."""
         targets = Matrix(
@@ -1178,31 +1160,28 @@ class TestMatrixMetadataReadGranularity:
         )
         assert result.success
 
-    def _metadata_urls(self, wheels: list[WheelFile]) -> set[str]:
-        """The distinct sidecar URLs the three targets ask for, given ``wheels``."""
+    @pytest.mark.parametrize(
+        "tags",
+        [
+            ("py3-none-any", "cp311-cp311-manylinux_2_17_x86_64"),
+            tuple(
+                f"cp3{minor}-cp3{minor}-manylinux_2_17_x86_64" for minor in (11, 12, 13)
+            ),
+        ],
+        ids=["shared-universal", "per-interpreter"],
+    )
+    def test_metadata_requests_follow_selected_wheels(
+        self, tags: tuple[str, ...]
+    ) -> None:
+        wheels = [make_wheel(tag=tag) for tag in tags]
         coordinator = make_coordinator(listings={"pkg": wheels}, auto_metadata=True)
+
         self._resolve_three_targets(coordinator)
 
-        calls = coordinator.calls_to("request_metadata")
-        return {url for _package, _version, url, _hash in calls}
-
-    def test_two_wheels_across_three_targets_name_two_urls(self) -> None:
-        """3.11 picks its own wheel; 3.12 and 3.13 both pick the universal one."""
-        universal = self._wheel("py3-none-any")
-        for_311 = self._wheel("cp311-cp311-manylinux_2_17_x86_64")
-
-        urls = self._metadata_urls([universal, for_311])
-
-        assert urls == {universal.metadata_url, for_311.metadata_url}
-
-    def test_a_wheel_per_interpreter_is_a_url_per_target(self) -> None:
-        """Nothing is shared when every target ranks a different wheel first."""
-        wheels = [
-            self._wheel(f"cp3{minor}-cp3{minor}-manylinux_2_17_x86_64")
-            for minor in (11, 12, 13)
-        ]
-
-        assert self._metadata_urls(wheels) == {wheel.metadata_url for wheel in wheels}
+        # A universal wheel may serve two targets through the same sidecar.
+        assert set(coordinator.calls_to("request_metadata")) == {
+            ("pkg", "1.0", wheel.metadata_url, None) for wheel in wheels
+        }
 
     def test_an_sdist_is_read_once_for_the_whole_matrix(self) -> None:
         """No wheel to pick, so all three targets read the one PKG-INFO."""
@@ -1217,20 +1196,17 @@ class TestMatrixMetadataReadGranularity:
 
     def test_a_wheel_text_is_parsed_once_across_pythons(self) -> None:
         """Parse each platform's wheel text once across Python targets."""
-        linux = self._wheel("py3-none-manylinux_2_17_x86_64")
-        windows = self._wheel("py3-none-win_amd64")
+        linux = make_wheel(tag="py3-none-manylinux_2_17_x86_64")
+        windows = make_wheel(tag="py3-none-win_amd64")
         assert linux.metadata_url is not None
         assert windows.metadata_url is not None
 
+        metadata = {
+            linux.metadata_url: make_metadata("pkg", "1.0"),
+            windows.metadata_url: make_metadata("pkg", "1.0", requires_python=">=3.8"),
+        }
         coordinator = make_coordinator(
-            listings={"pkg": [linux, windows]},
-            metadata_by_url={
-                linux.metadata_url: "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n",
-                windows.metadata_url: (
-                    "Metadata-Version: 2.1\nName: pkg\nVersion: 1.0\n"
-                    "Requires-Python: >=3.8\n"
-                ),
-            },
+            listings={"pkg": [linux, windows]}, metadata_by_url=metadata
         )
 
         targets = Matrix(
@@ -1244,18 +1220,22 @@ class TestMatrixMetadataReadGranularity:
             "py311-windows_amd64",
         ]
 
-        with patch.object(
-            coordinator.index,
-            "store_parsed_metadata",
-            wraps=coordinator.index.store_parsed_metadata,
-        ) as store_parse:
+        parsed: list[str] = []
+        store = coordinator.index.store_parsed_metadata
+
+        def record(
+            package: str, version: str, metadata: WheelMetadata, source_text: str
+        ) -> None:
+            parsed.append(source_text)
+            store(package, version, metadata, source_text)
+
+        with patch.object(coordinator.index, "store_parsed_metadata", record):
             result = resolve_with_coordinator(
                 coordinator, targets, _reqs("pkg"), inputs=_no_build()
             )
 
         assert result.success
-        parsed = [call.args[3] for call in store_parse.call_args_list]
-        assert len(parsed) == len(set(parsed)) == 2
+        assert sorted(parsed) == sorted(metadata.values())
 
 
 _FORTY_SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -1652,7 +1632,8 @@ class TestResolveOneTarget:
         )
         settings = _settings(
             coordinator,
-            _no_build(
+            ResolveInputs(
+                build_policy=BuildPolicy.NEVER,
                 dist_policy=DistPolicy.SDIST_ONLY,
                 metadata_policy=MetadataPolicy.PREFER_WHEEL,
             ),
@@ -1682,7 +1663,8 @@ class TestResolveOneTarget:
         )
         settings = _settings(
             coordinator,
-            _no_build(
+            ResolveInputs(
+                build_policy=BuildPolicy.NEVER,
                 dist_policy=DistPolicy.SDIST_ONLY,
                 metadata_policy=MetadataPolicy.PREFER_WHEEL,
             ),
@@ -1713,16 +1695,21 @@ class TestVcsConfigPlumbing:
             allowed_repos=("https://example.com/",),
         )
 
-    def test_block_policy_rejects_vcs_source_via_one_target(self) -> None:
-        """``_resolve_one_target`` surfaces the BLOCK refusal as a ValueError.
+    def _vcs_inputs(self) -> ResolveInputs:
+        return ResolveInputs(
+            build_policy=BuildPolicy.NEVER,
+            vcs=self._allow(),
+            vcs_sources=(self._source(),),
+        )
 
-        If the VCS config were dropped on the way through the engine the
-        The error names the policy sent through the settings.
-        """
+    def test_block_policy_rejects_vcs_source_via_one_target(self) -> None:
+        """The engine forwards the configured VCS block policy to the provider."""
         settings = _settings(
             make_coordinator(listings={}, auto_metadata=True),
-            _no_build(
-                vcs=VcsConfig(policy=VcsPolicy.BLOCK), vcs_sources=(self._source(),)
+            ResolveInputs(
+                build_policy=BuildPolicy.NEVER,
+                vcs=VcsConfig(policy=VcsPolicy.BLOCK),
+                vcs_sources=(self._source(),),
             ),
         )
         with pytest.raises(ValueError, match="current policy is block"):
@@ -1824,10 +1811,11 @@ class TestVcsConfigPlumbing:
         )
         settings = _settings(
             coordinator,
-            _no_build(vcs=self._allow(), vcs_sources=(self._source(),)),
+            self._vcs_inputs(),
             source_root=tmp_path,
         )
         tr = _resolve_one_target(_linux_311(), _reqs("other"), (), settings, {})
+
         assert tr.success
         assert tr.pins == {"other": Version("1.0")}
 
@@ -1843,7 +1831,7 @@ class TestVcsConfigPlumbing:
         """
         settings = _settings(
             make_coordinator(listings={}, auto_metadata=True),
-            _no_build(vcs=self._allow(), vcs_sources=(self._source(),)),
+            self._vcs_inputs(),
             source_root=None,
         )
         with pytest.raises(UnsupportedSdistError, match="vcs_cache_dir"):
@@ -1860,14 +1848,21 @@ class TestVcsConfigPlumbing:
                 make_coordinator(listings={}, auto_metadata=True),
                 _one_target(),
                 _reqs("pkg"),
-                inputs=_no_build(
+                inputs=ResolveInputs(
+                    build_policy=BuildPolicy.NEVER,
                     vcs=VcsConfig(policy=VcsPolicy.BLOCK),
                     vcs_sources=(self._source(),),
                 ),
             )
 
+    @pytest.fixture
+    def git_project(self, monkeypatch: pytest.MonkeyPatch) -> list[GitCall]:
+        return record_git(
+            monkeypatch, project='[project]\nname = "pkg"\nversion = "1.0"\n'
+        )
+
     def test_vcs_source_resolves_with_caching_off(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, git_project: list[GitCall]
     ) -> None:
         """A resolve without a cache root clones into scratch space it then drops.
 
@@ -1890,67 +1885,45 @@ class TestVcsConfigPlumbing:
                 cache_root, request, require_pin=require_pin, offline=offline
             )
 
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "checkout"]:
-                (cwd / "pyproject.toml").write_text(
-                    '[project]\nname = "pkg"\nversion = "1.0"\n', encoding="utf-8"
-                )
-            return type("P", (), {"returncode": 0})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
         monkeypatch.setattr(vcs_mod, "prepare_clone", spy_prepare_clone)
 
         result = resolve_with_coordinator(
             make_coordinator(listings={}, auto_metadata=True),
             _one_target(),
             _reqs("pkg"),
-            inputs=_no_build(vcs=self._allow(), vcs_sources=(self._source(),)),
+            inputs=self._vcs_inputs(),
             cache_dir=None,
         )
 
         assert result.success
         assert result.target_results[0].pins == {"pkg": Version("1.0")}
-
-        assert len(roots) == 1
-        assert not roots[0].exists()
+        assert [call.args[1] for call in git_project] == ["init", "fetch", "checkout"]
+        (root,) = roots
+        assert not root.exists()
 
     def test_vcs_source_resolves_under_a_relative_cache_dir(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        git_project: list[GitCall],
     ) -> None:
-        """``nab lock --cache-dir relcache`` materialises a declared VCS source.
-
-        ``cache-dir`` is cwd-relative, so the clone root can be relative.
-        """
-
-        def fake_run(cmd: list[str], **kwargs: object) -> object:
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "checkout"]:
-                (cwd / "pyproject.toml").write_text(
-                    '[project]\nname = "pkg"\nversion = "1.0"\n', encoding="utf-8"
-                )
-            return type("P", (), {"returncode": 0})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        """Resolve a VCS source beneath a cache relative to the working directory."""
         monkeypatch.chdir(tmp_path)
 
         result = resolve_with_coordinator(
             make_coordinator(listings={}, auto_metadata=True),
             _one_target(),
             _reqs("pkg"),
-            inputs=_no_build(vcs=self._allow(), vcs_sources=(self._source(),)),
+            inputs=self._vcs_inputs(),
             cache_dir=Path("relcache"),
         )
 
         assert result.success
         assert result.target_results[0].pins == {"pkg": Version("1.0")}
+        assert [call.args[1] for call in git_project] == ["init", "fetch", "checkout"]
 
     def test_poisoned_legacy_cached_clone_is_not_reused(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, git_project: list[GitCall]
     ) -> None:
         """A clone written before source-cache isolation cannot affect a resolve."""
         old_bucket = tmp_path / "vcs"
@@ -1961,33 +1934,18 @@ class TestVcsConfigPlumbing:
             '[project]\nname = "pkg"\nversion = "99.0"\n', encoding="utf-8"
         )
 
-        git_commands: list[str] = []
-
-        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
-            git_commands.append(cmd[1])
-            cwd = Path(str(kwargs["cwd"]))
-            if cmd[:2] == ["git", "init"]:
-                (cwd / ".git").mkdir(exist_ok=True)
-            if cmd[:2] == ["git", "checkout"]:
-                (cwd / "pyproject.toml").write_text(
-                    '[project]\nname = "pkg"\nversion = "1.0"\n', encoding="utf-8"
-                )
-            return subprocess.CompletedProcess(cmd, 0)
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
         result = resolve_with_coordinator(
             make_coordinator(listings={}, auto_metadata=True),
             _one_target(),
             _reqs("pkg"),
-            inputs=_no_build(vcs=self._allow(), vcs_sources=(self._source(),)),
+            inputs=self._vcs_inputs(),
             cache_dir=tmp_path,
         )
 
         current = tmp_path / VCS_BUCKET / legacy.relative_to(old_bucket)
         assert result.success
         assert result.target_results[0].pins == {"pkg": Version("1.0")}
-        assert git_commands == ["init", "fetch", "checkout"]
+        assert [call.args[1] for call in git_project] == ["init", "fetch", "checkout"]
         assert 'version = "1.0"' in (current / "pyproject.toml").read_text(
             encoding="utf-8"
         )
@@ -2301,7 +2259,8 @@ class TestBuildLockInput:
         lock = build_pylock(build_lock_input(result))
         for target, version in zip(targets, ("1", "2"), strict=True):
             ((package, _),) = lock.select(
-                environment=dict(target.marker_env), tags=target.tags.ordered
+                environment=marker_environment(target.marker_env),
+                tags=target.tags.ordered,
             )
             assert str(package.version) == version
 
@@ -2326,11 +2285,10 @@ class TestBuildLockInput:
         ]
 
         texts: list[str] = []
-        real_marker_variables = resolve_mod.marker_variables
 
         def spy_marker_variables(text: str) -> frozenset[str]:
             texts.append(text)
-            return real_marker_variables(text)
+            return marker_variables(text)
 
         monkeypatch.setattr(resolve_mod, "marker_variables", spy_marker_variables)
         build_lock_input(
@@ -3080,6 +3038,50 @@ class TestArchiveSourceAcrossTargets:
         assert "foo 1.0 requires Python" in error_message(error).render(verbose=True)
 
 
+@contextmanager
+def _listing_work(
+    prepare: Callable[
+        [ListingFilterCache, str, ProviderStats, Callable[[], _PreparedListing]],
+        _PreparedListing,
+    ],
+) -> Generator[tuple[list[str], list[str]], None, None]:
+    """Count cache misses while the real listing methods choose what to reuse."""
+    filters: list[str] = []
+    preparations: list[str] = []
+    filtered = ListingFilterCache.filtered
+
+    def filter_releases(
+        cache: ListingFilterCache,
+        package: str,
+        python: str | None,
+        stats: ProviderStats,
+        compute: Callable[[], list[tuple[Version, DistFile]]],
+    ) -> list[tuple[Version, DistFile]]:
+        def on_miss() -> list[tuple[Version, DistFile]]:
+            filters.append(f"{package}@{python}")
+            return compute()
+
+        return filtered(cache, package, python, stats, on_miss)
+
+    def prepare_listing(
+        cache: ListingFilterCache,
+        package: str,
+        stats: ProviderStats,
+        compute: Callable[[], _PreparedListing],
+    ) -> _PreparedListing:
+        def on_miss() -> _PreparedListing:
+            preparations.append(package)
+            return compute()
+
+        return prepare(cache, package, stats, on_miss)
+
+    with (
+        patch.object(ListingFilterCache, "filtered", filter_releases),
+        patch.object(ListingFilterCache, "prepared", prepare_listing),
+    ):
+        yield filters, preparations
+
+
 class TestSharedListingFilter:
     """The base listing filter is computed once per (package, Python)."""
 
@@ -3090,13 +3092,12 @@ class TestSharedListingFilter:
         requires_python: str | None = None,
         tag: str = "py3-none-any",
     ) -> WheelFile:
-        return WheelFile(
-            filename=f"pkg-{version}-{tag}.whl",
+        # Deliberately share a URL across different platform tags.
+        return make_wheel(
+            version,
+            tag=tag,
             url=f"https://example.com/pkg-{version}.whl",
-            version=version,
             requires_python=requires_python,
-            has_metadata=True,
-            upload_time=None,
             hashes=(("sha256", "a" * 64),),
         )
 
@@ -3109,49 +3110,11 @@ class TestSharedListingFilter:
             platforms=(PlatformSpec("linux_x86_64"), PlatformSpec("windows_amd64")),
         ).expand()
 
-    def _count_base_filters(self) -> tuple[list[str], object]:
-        calls: list[str] = []
-        filtered = ListingFilterCache.filtered
-
-        def counting(
-            cache: ListingFilterCache,
-            package: str,
-            python: str | None,
-            stats: ProviderStats,
-            compute: Callable[[], list[tuple[Version, DistFile]]],
-        ) -> list[tuple[Version, DistFile]]:
-            def on_miss() -> list[tuple[Version, DistFile]]:
-                calls.append(f"{package}@{python}")
-                return compute()
-
-            return filtered(cache, package, python, stats, on_miss)
-
-        return calls, counting
-
-    def _count_preparations(self) -> tuple[list[str], object]:
-        passes: list[str] = []
-        prepared = ListingFilterCache.prepared
-
-        def recording(
-            cache: ListingFilterCache,
-            package: str,
-            stats: ProviderStats,
-            compute: Callable[[], Any],
-        ) -> Any:
-            def on_miss() -> Any:
-                passes.append(package)
-                return compute()
-
-            return prepared(cache, package, stats, on_miss)
-
-        return passes, recording
-
     def test_platform_targets_share_one_base_filter(self) -> None:
         """Targets differing only by platform reuse the base filter result."""
         wheels = [self._wheel("1.0"), self._wheel("2.0")]
-        calls, counting = self._count_base_filters()
 
-        with patch.object(ListingFilterCache, "filtered", counting):
+        with _listing_work(ListingFilterCache.prepared) as (calls, preparations):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 self._targets("==3.11"),
@@ -3163,6 +3126,7 @@ class TestSharedListingFilter:
         assert result.success
         assert len(result.target_results) == 2
         assert calls == ["pkg@3.11.0"]
+        assert preparations == []
 
     def test_platform_targets_share_one_wheel_artifact(self) -> None:
         """Two targets pinning the same wheel hold one lock artifact between them."""
@@ -3192,6 +3156,7 @@ class TestSharedListingFilter:
             self._wheel("1.0", tag="py3-none-win_amd64"),
         ]
         assert wheels[0].url == wheels[1].url
+
         result = resolve_with_coordinator(
             self._coordinator(wheels), targets, _reqs("pkg"), inputs=_no_build()
         )
@@ -3200,19 +3165,21 @@ class TestSharedListingFilter:
 
         for target, wheel in zip(targets, wheels, strict=True):
             ((_, artifact),) = lock.select(
-                environment=target.marker_env, tags=target.tags.ordered
+                environment=marker_environment(target.marker_env),
+                tags=target.tags.ordered,
             )
+
+            assert isinstance(artifact, PackageWheel)
             assert artifact.name == wheel.filename
 
     def test_shared_filter_runs_before_the_wheel_tag_pass(self) -> None:
-        """Only the pre-tag list is shared: a linux-only wheel stays off Windows."""
+        """A shared listing still excludes the Linux wheel on Windows."""
         wheels = [
             self._wheel("1.0"),
             self._wheel("2.0", tag="cp311-cp311-manylinux_2_17_x86_64"),
         ]
-        calls, counting = self._count_base_filters()
 
-        with patch.object(ListingFilterCache, "filtered", counting):
+        with _listing_work(ListingFilterCache.prepared) as (calls, preparations):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 self._targets("==3.11"),
@@ -3223,6 +3190,7 @@ class TestSharedListingFilter:
 
         assert result.success
         assert calls == ["pkg@3.11.0"]
+        assert preparations == []
 
         pinned = {
             tr.target.platform_id: str(tr.pins["pkg"]) for tr in result.target_results
@@ -3231,11 +3199,10 @@ class TestSharedListingFilter:
         assert pinned == {"linux_x86_64": "2.0", "windows_amd64": "1.0"}
 
     def test_each_python_filters_the_listing_once(self) -> None:
-        """The memo is keyed by Python: a Requires-Python bound still applies."""
+        """Parse once, then apply Requires-Python once per interpreter version."""
         wheels = [self._wheel("1.0"), self._wheel("2.0", requires_python=">=3.12")]
-        calls, counting = self._count_base_filters()
 
-        with patch.object(ListingFilterCache, "filtered", counting):
+        with _listing_work(ListingFilterCache.prepared) as (calls, preparations):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 self._targets(">=3.11,<3.13"),
@@ -3247,44 +3214,19 @@ class TestSharedListingFilter:
         assert result.success
         assert len(result.target_results) == 4
         assert sorted(calls) == ["pkg@3.11.0", "pkg@3.12.0"]
+        assert preparations == ["pkg"]
+
         pinned = {
             tr.target.python_version: str(tr.pins["pkg"])
             for tr in result.target_results
         }
         assert pinned == {"3.11": "1.0", "3.12": "2.0"}
 
-    def test_a_matrix_of_pythons_parses_the_listing_once(self) -> None:
-        """The Pythons filter separately over one shared parse-and-policy pass."""
-        wheels = [self._wheel("1.0"), self._wheel("2.0", requires_python=">=3.12")]
-        calls, counting = self._count_base_filters()
-        passes, recording = self._count_preparations()
-
-        with (
-            patch.object(ListingFilterCache, "filtered", counting),
-            patch.object(ListingFilterCache, "prepared", recording),
-        ):
-            result = resolve_with_coordinator(
-                self._coordinator(wheels),
-                self._targets(">=3.11,<3.13"),
-                _reqs("pkg"),
-                inputs=_no_build(),
-                align_across_targets=False,
-            )
-
-        assert result.success
-        assert sorted(calls) == ["pkg@3.11.0", "pkg@3.12.0"]
-        assert passes == ["pkg"]
-
     def test_two_micros_of_one_minor_are_two_pythons(self) -> None:
         """Sharing follows the release the memo keys on, not the PEP 508 minor."""
         wheels = [self._wheel("1.0"), self._wheel("2.0")]
-        calls, counting = self._count_base_filters()
-        passes, recording = self._count_preparations()
 
-        with (
-            patch.object(ListingFilterCache, "filtered", counting),
-            patch.object(ListingFilterCache, "prepared", recording),
-        ):
+        with _listing_work(ListingFilterCache.prepared) as (calls, preparations):
             result = resolve_with_coordinator(
                 self._coordinator(wheels),
                 [
@@ -3305,7 +3247,7 @@ class TestSharedListingFilter:
 
         assert result.success
         assert sorted(calls) == ["pkg@3.11.2", "pkg@3.11.5"]
-        assert passes == ["pkg"]
+        assert preparations == ["pkg"]
 
     def test_reused_filter_still_counts_distributions_per_target(self) -> None:
         """Every target reports the files it saw, memo hit or not."""
@@ -3459,12 +3401,15 @@ class TestMicroBoundaryNarrowing:
         lock = build_pylock(lock_input)
         with pytest.raises(PylockSelectError):
             list(
-                lock.select(environment=dict(minor.marker_env), tags=minor.tags.ordered)
+                lock.select(
+                    environment=marker_environment(minor.marker_env),
+                    tags=minor.tags.ordered,
+                )
             )
 
         later = result.targets[-1]
         selected = lock.select(
-            environment=dict(later.marker_env), tags=later.tags.ordered
+            environment=marker_environment(later.marker_env), tags=later.tags.ordered
         )
         assert {package.name for package, _ in selected} == {"mid"}
 
@@ -3518,7 +3463,8 @@ class TestMicroBoundaryNarrowing:
                 spec=PlatformSpec("linux_x86_64"),
             )
             selected = lock.select(
-                environment=dict(later.marker_env), tags=later.tags.ordered
+                environment=marker_environment(later.marker_env),
+                tags=later.tags.ordered,
             )
             assert [package.name for package, _ in selected] == ["foo"]
 
@@ -3543,7 +3489,9 @@ class TestMicroBoundaryNarrowing:
             coordinator,
             targets,
             _reqs("foo"),
-            inputs=_no_build(constraints=constraints),
+            inputs=ResolveInputs(
+                build_policy=BuildPolicy.NEVER, constraints=constraints
+            ),
         )
 
         earlier, later = result.target_results
@@ -3843,11 +3791,9 @@ class TestMicroBoundaryNarrowing:
             ("3.10.4", False),
             ("3.10.19", False),
         ):
-            env = dict(
-                target.marker_env,
-                python_full_version=micro,
-                implementation_version=micro,
-            )
+            env = marker_environment(target.marker_env)
+            env["python_full_version"] = micro
+            env["implementation_version"] = micro
             names = {
                 package.name
                 for package, _ in lock.select(environment=env, tags=target.tags.ordered)
@@ -4054,7 +4000,8 @@ class TestLibcLockSelections:
             assert {
                 package.name
                 for package, _wheel in lock.select(
-                    environment=dict(target.marker_env), tags=target.tags.ordered
+                    environment=marker_environment(target.marker_env),
+                    tags=target.tags.ordered,
                 )
             } == {"demo", dependency}
 
@@ -4081,6 +4028,7 @@ class TestLibcLockSelections:
             assert {
                 package.name
                 for package, _wheel in lock.select(
-                    environment=dict(target.marker_env), tags=target.tags.ordered
+                    environment=marker_environment(target.marker_env),
+                    tags=target.tags.ordered,
                 )
             } == {"demo", "common"}

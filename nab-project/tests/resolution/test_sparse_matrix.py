@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 import pytest
 from packaging.pylock import PackageWheel, PylockSelectError
 from packaging.requirements import Requirement
@@ -12,6 +14,7 @@ from nab_project.lockfile.pylock import build_pylock
 from nab_project.resolve import build_lock_input, resolve_with_coordinator
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import BuildPolicy
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.matrix import (
     Matrix,
     MatrixInclude,
@@ -49,7 +52,7 @@ def _interpreter_graph() -> FakeFetchPort:
 
 
 def _graph(
-    listings: dict[str, list[WheelFile]], requires: dict[str, tuple[str, ...]]
+    listings: Mapping[str, Sequence[WheelFile]], requires: Mapping[str, Sequence[str]]
 ) -> FakeFetchPort:
     """Serve each wheel's metadata with its package's declared dependencies."""
     metadata = {}
@@ -88,7 +91,8 @@ def test_sparse_lock_selects_only_declared_interpreters(cpython_range: str) -> N
         selected = {
             str(package.name): str(package.version)
             for package, _ in pylock.select(
-                environment=target.marker_env, tags=[Tag("py3", "none", "any")]
+                environment=marker_environment(target.marker_env),
+                tags=[Tag("py3", "none", "any")],
             )
         }
         expected = {
@@ -111,7 +115,7 @@ def test_sparse_lock_selects_only_declared_interpreters(cpython_range: str) -> N
         with pytest.raises(PylockSelectError, match="environments specified"):
             list(
                 pylock.select(
-                    environment=undeclared.marker_env,
+                    environment=marker_environment(undeclared.marker_env),
                     tags=[Tag("py3", "none", "any")],
                 )
             )
@@ -146,7 +150,8 @@ def test_sparse_lock_restricts_implementations_with_identical_pins() -> None:
     for target in targets:
         selected = list(
             pylock.select(
-                environment=target.marker_env, tags=[Tag("py3", "none", "any")]
+                environment=marker_environment(target.marker_env),
+                tags=[Tag("py3", "none", "any")],
             )
         )
         assert [str(package.name) for package, _ in selected] == ["base"]
@@ -165,7 +170,7 @@ def test_sparse_lock_restricts_implementations_with_identical_pins() -> None:
         with pytest.raises(PylockSelectError, match="environments specified"):
             list(
                 pylock.select(
-                    environment=undeclared.marker_env,
+                    environment=marker_environment(undeclared.marker_env),
                     tags=[Tag("py3", "none", "any")],
                 )
             )
@@ -226,7 +231,7 @@ def test_platform_override_keeps_native_wheel_eligibility() -> None:
         selected = {
             str(package.name): artifact
             for package, artifact in pylock.select(
-                environment=target.marker_env,
+                environment=marker_environment(target.marker_env),
                 tags=[native_tag, Tag("py3", "none", "any")],
             )
         }
@@ -282,7 +287,8 @@ def test_platform_override_replaces_libc_for_same_platform_id() -> None:
             else "musllinux_1_2_x86_64"
         )
         ((package, artifact),) = pylock.select(
-            environment=target.marker_env, tags=[Tag("py3", "none", platform_tag)]
+            environment=marker_environment(target.marker_env),
+            tags=[Tag("py3", "none", platform_tag)],
         )
         assert str(package.name) == "native"
         assert isinstance(artifact, PackageWheel)

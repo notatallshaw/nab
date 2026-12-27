@@ -7,9 +7,8 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple, NoReturn
+from typing import NoReturn
 from unittest.mock import Mock
 
 import pytest
@@ -23,6 +22,7 @@ from nab_index.vcs._checkout import (
     _resolve_sha,
 )
 from nab_index.vcs_request import VcsCloneError, VcsRequest
+from nab_test_support.git import record_git
 
 
 def _checkout_path(
@@ -38,55 +38,6 @@ def _mark_complete(clone_dir: Path) -> None:
     """Fabricate a finished cached clone the way ``prepare_clone`` leaves one."""
     (clone_dir / ".git").mkdir(parents=True, exist_ok=True)
     (clone_dir / ".git" / _COMPLETE_MARKER).touch()
-
-
-class _GitCall(NamedTuple):
-    args: list[str]
-    git_env: dict[str, str]
-    timeout: float | None
-
-
-def _record_git(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    refs: bytes | None = None,
-    on_fetch: Callable[[Path], None] | None = None,
-    project: str | None = None,
-) -> list[_GitCall]:
-    """Record the subprocess inputs and simulate Git's effects on the checkout."""
-    calls: list[_GitCall] = []
-
-    def run(
-        cmd: list[str],
-        *,
-        cwd: str | Path,
-        env: dict[str, str],
-        check: bool,
-        capture_output: bool = False,
-        timeout: float | None = None,
-    ) -> subprocess.CompletedProcess[bytes]:
-        assert check
-        git_env = {
-            name: value for name, value in env.items() if name.startswith("GIT_")
-        }
-        calls.append(_GitCall(cmd, git_env, timeout))
-        if refs is not None:
-            assert cmd[:2] == ["git", "ls-remote"]
-            assert capture_output
-            return subprocess.CompletedProcess(cmd, 0, refs)
-
-        directory = Path(cwd)
-        if cmd[:2] == ["git", "init"]:
-            (directory / ".git").mkdir()
-        elif cmd[:2] == ["git", "fetch"] and on_fetch is not None:
-            on_fetch(directory)
-        elif cmd[:2] == ["git", "checkout"] and project is not None:
-            (directory / "pyproject.toml").write_text(project)
-
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(subprocess, "run", run)
-    return calls
 
 
 # One per transport git can speak, including the ``git://`` daemon protocol
@@ -137,7 +88,7 @@ class TestResolveSha:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         sha = "1" * 40
-        recorded = _record_git(monkeypatch, refs=f"{sha}\trefs/heads/main\n".encode())
+        recorded = record_git(monkeypatch, refs=f"{sha}\trefs/heads/main\n".encode())
         req = VcsRequest("git", "https://x", "main", "")
 
         assert _resolve_sha(req, require_pin=False) == sha
@@ -147,7 +98,7 @@ class TestResolveSha:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _record_git(monkeypatch, refs=b"")
+        record_git(monkeypatch, refs=b"")
         req = VcsRequest("git", "https://x", "missing", "")
 
         with pytest.raises(VcsCloneError, match="no ref"):
@@ -157,7 +108,7 @@ class TestResolveSha:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _record_git(monkeypatch, refs=b"garbage\trefs/heads/main\n")
+        record_git(monkeypatch, refs=b"garbage\trefs/heads/main\n")
         req = VcsRequest("git", "https://x", "main", "")
 
         with pytest.raises(VcsCloneError, match="unexpected"):
@@ -209,7 +160,7 @@ class TestResolveShaAnnotatedTag:
         tag_object = "a" * 40
         commit = "b" * 40
         listing = f"{tag_object}\trefs/tags/v1\n{commit}\trefs/tags/v1^{{}}\n"
-        calls = _record_git(monkeypatch, refs=listing.encode())
+        calls = record_git(monkeypatch, refs=listing.encode())
         req = VcsRequest("git", "https://x", "v1", "")
 
         resolved = _resolve_sha(req, require_pin=False)
@@ -238,7 +189,7 @@ class TestResolveShaNonUtf8Ref:
             f"{sibling}\trefs/heads/".encode() + b"\xff/main",
             f"{wanted}\trefs/heads/main".encode(),
         ]
-        _record_git(monkeypatch, refs=b"\n".join(lines) + b"\n")
+        record_git(monkeypatch, refs=b"\n".join(lines) + b"\n")
         req = VcsRequest("git", "https://x", "main", "")
 
         with pytest.raises(VcsCloneError, match="not valid UTF-8"):
@@ -280,7 +231,7 @@ class TestStalledRemote:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A big repo sends nothing but keepalives while the server packs it."""
-        calls = _record_git(monkeypatch)
+        calls = record_git(monkeypatch)
         req = VcsRequest("git", "https://example.invalid/x/y.git", "a" * 40, "")
 
         prepare_clone(tmp_path, req, require_pin=True)
@@ -316,7 +267,7 @@ class TestPrepareClone:
         dest = _checkout_path(tmp_path, request)
         dest.mkdir(parents=True)
         (dest / "garbage.txt").write_text("stale")
-        calls = _record_git(monkeypatch)
+        calls = record_git(monkeypatch)
 
         clone = prepare_clone(tmp_path, request, require_pin=True)
 
@@ -334,7 +285,7 @@ class TestPrepareClone:
         def fail_fetch(_path: Path) -> NoReturn:
             raise subprocess.CalledProcessError(128, "git fetch")
 
-        _record_git(monkeypatch, on_fetch=fail_fetch)
+        record_git(monkeypatch, on_fetch=fail_fetch)
         request = VcsRequest("git", "https://example/repo.git", "e" * 40, "")
 
         with pytest.raises(VcsCloneError, match="failed to clone"):
@@ -366,7 +317,7 @@ class TestPrepareClone:
             (cwd / ".git" / "partial").touch()
             raise KeyboardInterrupt
 
-        _record_git(monkeypatch, on_fetch=interrupt_fetch)
+        record_git(monkeypatch, on_fetch=interrupt_fetch)
         request = VcsRequest("git", "https://example/repo.git", "f" * 40, "")
 
         with pytest.raises(KeyboardInterrupt):
@@ -397,7 +348,7 @@ class TestPrepareClone:
         request = VcsRequest("git", "https://example/repo.git", "d" * 40, "")
         dest = _checkout_path(tmp_path, request)
         (dest / ".git").mkdir(parents=True)
-        _record_git(monkeypatch, project="[project]\n")
+        record_git(monkeypatch, project="[project]\n")
 
         clone = prepare_clone(tmp_path, request, require_pin=True)
 
@@ -416,7 +367,7 @@ class TestPrepareClone:
         def check_unpublished(_path: Path) -> None:
             assert not dest.exists()
 
-        calls = _record_git(
+        calls = record_git(
             monkeypatch, on_fetch=check_unpublished, project="[project]\n"
         )
 
@@ -439,7 +390,7 @@ class TestPrepareClone:
             _mark_complete(dest)
             (dest / "pyproject.toml").write_text("winner")
 
-        _record_git(monkeypatch, on_fetch=publish_winner, project="loser")
+        record_git(monkeypatch, on_fetch=publish_winner, project="loser")
 
         clone = prepare_clone(tmp_path, request, require_pin=True)
 
@@ -459,7 +410,7 @@ class TestPrepareClone:
         def publish_incomplete(_path: Path) -> None:
             (dest / ".git").mkdir(parents=True)
 
-        _record_git(monkeypatch, on_fetch=publish_incomplete)
+        record_git(monkeypatch, on_fetch=publish_incomplete)
 
         with pytest.raises(VcsCloneError, match="could not be moved into place"):
             prepare_clone(tmp_path, request, require_pin=True)
@@ -482,7 +433,7 @@ class TestPrepareClone:
 
             return False
 
-        _record_git(monkeypatch, on_fetch=publish_winner)
+        record_git(monkeypatch, on_fetch=publish_winner)
         monkeypatch.setattr("nab_index.vcs._checkout._clone_complete", check_marker)
 
         with pytest.raises(VcsCloneError, match="completion marker") as caught:
@@ -578,7 +529,7 @@ class TestPrepareClone:
             return rename(path, target)
 
         monkeypatch.setattr(Path, "rename", remove_first)
-        _record_git(monkeypatch)
+        record_git(monkeypatch)
 
         clone = prepare_clone(tmp_path, request, require_pin=True)
 
@@ -746,7 +697,7 @@ class TestCacheLayout:
         monkeypatch: pytest.MonkeyPatch,
     ) -> tuple[Path, list[list[str]]]:
         """Record the Git arguments used to create the cached tree."""
-        calls = _record_git(monkeypatch)
+        calls = record_git(monkeypatch)
         clone = prepare_clone(
             cache_root,
             VcsRequest.parse(requirement_url),
@@ -837,7 +788,7 @@ class TestAmbientGitEnvironment:
         sha: str,
     ) -> list[dict[str, str]]:
         """Return the environment of each Git invocation during ref lookup."""
-        calls = _record_git(monkeypatch, refs=f"{sha}\trefs/heads/main\n".encode())
+        calls = record_git(monkeypatch, refs=f"{sha}\trefs/heads/main\n".encode())
         req = VcsRequest("git", "https://example/repo.git", "main", "")
 
         assert _resolve_sha(req, require_pin=False) == sha
@@ -865,7 +816,7 @@ class TestAmbientGitEnvironment:
     ) -> None:
         self._set_ambient_vars(monkeypatch, tmp_path / "elsewhere")
         sha = "a" * 40
-        calls = _record_git(monkeypatch)
+        calls = record_git(monkeypatch)
         req = VcsRequest("git", "https://example/repo.git", sha, "")
 
         prepare_clone(tmp_path, req, require_pin=True)
@@ -908,7 +859,7 @@ class TestAmbientGitEnvironment:
         """Report a failed local marker write as a cache failure."""
         sha = "c" * 40
 
-        _record_git(monkeypatch)
+        record_git(monkeypatch)
         failure = OSError(errno.ENOSPC, "No space left on device")
         monkeypatch.setattr(Path, "touch", Mock(side_effect=failure))
         req = VcsRequest("git", "https://example/repo.git", sha, "")
@@ -1067,7 +1018,7 @@ class TestOfflineClone:
             else (tmp_path / "repo").as_uri()
         )
         request = VcsRequest("git", repo, "f" * 40, "")
-        calls = _record_git(monkeypatch)
+        calls = record_git(monkeypatch)
 
         clone = prepare_clone(tmp_path, request, require_pin=True, offline=True)
 
@@ -1082,7 +1033,7 @@ class TestOfflineClone:
         sha = "e" * 40
         request = VcsRequest("git", (tmp_path / "repo").as_uri(), "main", "")
         _mark_complete(_checkout_path(tmp_path, request, sha))
-        calls = _record_git(monkeypatch, refs=f"{sha}\trefs/heads/main\n".encode())
+        calls = record_git(monkeypatch, refs=f"{sha}\trefs/heads/main\n".encode())
 
         clone = prepare_clone(tmp_path, request, require_pin=False, offline=True)
 

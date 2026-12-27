@@ -31,8 +31,7 @@ from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy
 from nab_provider.sources.vcs_request import VcsClone, VcsCloneError, VcsRequest
 from nab_provider.targets.model import ResolveTarget
 from nab_test_support.coordinator import make_coordinator
-
-from ..vcs_fixtures import cached_git_checkout
+from nab_test_support.git import cached_git_checkout
 
 if TYPE_CHECKING:
     from collections.abc import Callable
