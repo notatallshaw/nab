@@ -608,6 +608,30 @@ class _ResolutionQuery(Generic[_PackageType, VersionType]):
         self.scenario = scenario
         self.membership = membership
 
+    def check_fixture(
+        self, expected: _FixtureMembership[_PackageType, VersionType]
+    ) -> None:
+        """Compare the input the provider received with the original membership."""
+        current = _fixture_membership(self.scenario)
+        _compare(
+            self.scenario.name,
+            "fixture metadata changed",
+            expected=expected.graph,
+            observed=current.graph,
+        )
+        _compare(
+            self.scenario.name,
+            "fixture requirements changed",
+            expected=tuple(self.membership.items()),
+            observed=tuple(current.requirements.items()),
+        )
+        _compare(
+            self.scenario.name,
+            "fixture constraints changed",
+            expected=expected.constraints,
+            observed=current.constraints,
+        )
+
 
 def _resolution_queries(
     fixture: ProviderScenario[_PackageType, VersionType],
@@ -616,58 +640,29 @@ def _resolution_queries(
     versions: Sequence[VersionType],
 ) -> list[_ResolutionQuery[_PackageType, VersionType]]:
     """Vary root order and isolate each version without reinterpreting inputs."""
-    reversed_roots = dict(reversed(tuple(fixture.requirements.items())))
-    reversed_membership = dict(reversed(tuple(expected.requirements.items())))
-    reordered = ProviderScenario(
-        fixture.name, reversed_roots, fixture.graph, constraints=fixture.constraints
+    original = _ResolutionQuery(fixture, expected.requirements)
+
+    # Only the roots vary. All queries can share the read-only graph and constraints.
+    reordered = copy(fixture)
+    reordered.requirements = MappingProxyType(
+        dict(reversed(tuple(fixture.requirements.items())))
     )
-    queries = [
-        _ResolutionQuery[_PackageType, VersionType](fixture, expected.requirements),
-        _ResolutionQuery[_PackageType, VersionType](reordered, reversed_membership),
-        _ResolutionQuery[_PackageType, VersionType](fixture, expected.requirements),
-    ]
+    reversed_membership = dict(reversed(tuple(expected.requirements.items())))
+    queries = [original, _ResolutionQuery(reordered, reversed_membership), original]
 
     # Singleton roots expose omissions hidden by another feasible alternative.
     for package, choices in fixture.graph.items():
         for version in choices:
-            # Each query has its own roots. The graph and constraints are read-only.
-            scenario = copy(reordered)
+            scenario = copy(fixture)
             scenario.requirements = MappingProxyType(
                 {package: _checked_singleton(range_type, version, versions)}
             )
             membership: dict[_PackageType, frozenset[VersionType]] = {
                 package: frozenset((version,))
             }
-            queries.append(
-                _ResolutionQuery[_PackageType, VersionType](scenario, membership)
-            )
+            queries.append(_ResolutionQuery(scenario, membership))
+
     return queries
-
-
-def _check_fixture(
-    scenario: ProviderScenario[_PackageType, VersionType],
-    expected: _FixtureMembership[_PackageType, VersionType],
-) -> None:
-    """Keep shared range mutations from changing the expected answers."""
-    current = _fixture_membership(scenario)
-    _compare(
-        scenario.name,
-        "fixture metadata changed",
-        expected=expected.graph,
-        observed=current.graph,
-    )
-    _compare(
-        scenario.name,
-        "fixture requirements changed",
-        expected=expected.requirements,
-        observed=current.requirements,
-    )
-    _compare(
-        scenario.name,
-        "fixture constraints changed",
-        expected=expected.constraints,
-        observed=current.constraints,
-    )
 
 
 def check_provider(
@@ -712,7 +707,7 @@ def check_provider(
 
     queries = _resolution_queries(scenario, expected, range_type, supplied_versions)
     for query in queries:
-        _check_fixture(scenario, expected)
+        query.check_fixture(expected)
         possible = _has_solution(
             query.membership, expected.graph, expected.constraints, max_combinations
         )
@@ -749,7 +744,10 @@ def check_provider(
                 expected.constraints,
             )
 
-        _check_fixture(scenario, expected)
+        query.check_fixture(expected)
+
+    # A provider can keep and modify the caller's fixture during a later query.
+    queries[0].check_fixture(expected)
 
 
 def _scenarios(

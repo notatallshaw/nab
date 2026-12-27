@@ -136,7 +136,7 @@ def test_fixture_mappings_are_read_only() -> None:
     dependencies = scenario.graph["first"][1]
 
     with pytest.raises(TypeError):
-        dependencies["second"] = Range.full()  # type: ignore[index] - deliberately mutates a read-only fixture
+        dependencies["second"] = Range.full()  # type: ignore[index]
 
 
 @pytest.mark.parametrize("target", ["root", "constraint"])
@@ -316,6 +316,54 @@ def test_singleton_queries_get_their_actual_provider_scope() -> None:
         root_version=0,
         max_combinations=4,
     )
+
+
+def _two_roots() -> ProviderScenario[str, int]:
+    roots = {"a": Range[int].full(), "b": Range[int].full()}
+    graph: dict[str, dict[int, dict[str, Range[int]]]] = {"a": {1: {}}, "b": {1: {}}}
+    return ProviderScenario("independent roots", roots, graph)
+
+
+@pytest.mark.parametrize("field", ["requirements", "constraints", "metadata"])
+def test_provider_must_preserve_the_generated_singleton(field: str) -> None:
+    class ReplacingProvider(ScenarioProvider[str, int]):
+        @override
+        def get_dependencies(
+            self, package: str, version: int
+        ) -> Mapping[str, RangeProtocol[int]]:
+            if tuple(self.scenario.requirements) == ("b",):
+                if field == "requirements":
+                    self.scenario.requirements = {}
+                elif field == "constraints":
+                    self.scenario.constraints = {"a": Range[int].empty()}
+                else:
+                    self.scenario.graph = {"b": {1: {}}}
+
+            return super().get_dependencies(package, version)
+
+    with pytest.raises(ProviderConformanceError, match=f"fixture {field} changed"):
+        check_provider(
+            ReplacingProvider,
+            _two_roots(),
+            range_type=Range,
+            root_version=0,
+            max_combinations=1,
+        )
+
+
+def test_final_query_cannot_reorder_the_callers_roots() -> None:
+    original = _two_roots()
+
+    def factory(query: ProviderScenario[str, int]) -> ScenarioProvider[str, int]:
+        if tuple(query.requirements) == ("b",):
+            original.requirements = dict(reversed(tuple(original.requirements.items())))
+
+        return ScenarioProvider(query)
+
+    with pytest.raises(ProviderConformanceError, match="fixture requirements changed"):
+        check_provider(
+            factory, original, range_type=Range, root_version=0, max_combinations=1
+        )
 
 
 def test_provider_instances_need_only_support_one_resolution() -> None:
