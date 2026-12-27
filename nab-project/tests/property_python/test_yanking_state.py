@@ -11,7 +11,7 @@ from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
+from nab_candidates.file_search import FileMetadataKey, FileSearchKey, YankAdmissionKey
 from nab_provider.yanked.catalogue import Candidate, CandidateMetadata
 from nab_resolver.ranges import Range
 
@@ -137,22 +137,27 @@ def test_grounding_and_proofs_survive_selection_and_cache_changes(
 ) -> None:
     harness = Harness(case)
     names = sorted({item.name for item in case.artifacts})
+    options_by_name = {
+        name: [item for item in case.artifacts if item.name == name] for name in names
+    }
     proof_dependencies = {}
     for transition in operations:
         artifact = case.artifacts[transition.cached % len(case.artifacts)]
         for extra in (False, True):
             cache_data(harness, artifact, Node(artifact.name, extra))
-        assignment = []
-        for name, choice in zip(names, transition.choices, strict=False):
-            options = [item for item in case.artifacts if item.name == name]
-            assignment.append(None if choice < 0 else options[choice % len(options)])
-        selected = {
-            Node(name, extra): item
-            for name, item in zip(names, assignment, strict=True)
-            if item is not None
-            for extra in ((False, True) if transition.with_extras else (False,))
-        }
-        decisions = {
+
+        selected: dict[Node, Artifact] = {}
+        for name, choice in zip(names, transition.choices[: len(names)], strict=True):
+            if choice < 0:
+                continue
+
+            options = options_by_name[name]
+            chosen = options[choice % len(options)]
+            selected[Node(name)] = chosen
+            if transition.with_extras:
+                selected[Node(name, extra=True)] = chosen
+
+        decisions: dict[FileSearchKey, int] = {
             node.text: harness.search.identify(
                 Candidate(node.text, Version(item.version), yanked=item.yanked)
             )
@@ -163,6 +168,7 @@ def test_grounding_and_proofs_survive_selection_and_cache_changes(
             decisions,
         )
         check_supports(harness, selected)
+
         for proxy, proofs in harness.search.proofs.items():
             assert isinstance(proxy, YankAdmissionKey)
             for version in proofs.values():

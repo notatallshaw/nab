@@ -12,12 +12,14 @@ from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from nab_project._compat import override
+from nab_provider.ranges import require_version_range
 from nab_resolver.errors import ResolutionError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Term
 from nab_test_support.conflicts import resolve_or_prove_conflict
 
-from ..packaging_provider import PackagingProvider
+from ..packaging_provider import DependencyGraph, PackagingProvider, PrereleaseProvider
 
 V = Version
 
@@ -71,13 +73,15 @@ class TestRefinedTermTop:
 
 
 @pytest.mark.parametrize("release", ["2", "2.0"])
-def test_widened_self_dependency_keeps_the_observed_decision(
-    release: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_widened_self_dependency_keeps_the_observed_decision(release: str) -> None:
+    class OneRelease(PackagingProvider):
+        @override
+        def widen_decision(self, package: str, version: Version) -> VersionRange:
+            # Every selectable version has the same dependency.
+            return VersionRange.full()
+
     version = V(release)
-    provider = PackagingProvider({"a": {version: {"a": SpecifierSet("===2.0")}}})
-    # With one release, every selectable version has the same dependency.
-    monkeypatch.setattr(provider, "widen_decision", lambda *_: VersionRange.full())
+    provider = OneRelease({"a": {version: {"a": SpecifierSet("===2.0")}}})
     resolver = Resolver(provider, range_type=VersionRange, root_version="0")
 
     pins = resolve_or_prove_conflict(resolver, {"a": SpecifierSet("==2").to_range()})
@@ -280,6 +284,7 @@ class _ArbitraryAdmittingProvider(PackagingProvider):
     :class:`~nab_resolver.types.RangeProtocol` alone need not.
     """
 
+    @override
     def get_dependencies(
         self, package: str, version: Version
     ) -> dict[str, VersionRange]:
@@ -490,30 +495,12 @@ class TestBruteForceRegression:
         assert "pkg2" not in result
 
 
-class _FilterProvider(PackagingProvider):
-    """PackagingProvider that selects via ``version_range.filter``.
-
-    The real PyPI provider picks with ``Provider.choose_version``, which
-    calls ``version_range.filter(all_versions)`` rather than a plain
-    membership test. ``filter`` is prerelease-aware, so it exposes the
-    constraint prerelease behavior that membership selection hides.
-    """
-
-    def choose_version(
-        self, package: str, version_range: VersionRange
-    ) -> Version | None:
-        return next(iter(version_range.filter(self._get_versions(package))), None)
-
-    def has_satisfying_version(self, package: str, version_range: VersionRange) -> bool:
-        return self.choose_version(package, version_range) is not None
-
-
 class TestPrereleaseAuthorizationBacktracking:
     """Pre-release admission follows the dependency edge that introduced it."""
 
     def test_rejected_parent_does_not_leak_prerelease_admission(self) -> None:
         """A rejected parent must not make an unrelated pre-release beat a final."""
-        provider = _FilterProvider(
+        provider = PrereleaseProvider(
             {
                 "a": {
                     V("1.0"): {"c": SpecifierSet(">=1.0")},
@@ -560,7 +547,8 @@ class TestConflictPathPrereleaseAdmission:
         result = positive.intersect(negative)
         assert result is not None
         assert result.is_positive()
-        picked = list(result.constraint.filter([V("2.0b1"), V("1.5a1"), V("1.0")]))
+        allowed = require_version_range("c", result.constraint)
+        picked = list(allowed.filter([V("2.0b1"), V("1.5a1"), V("1.0")]))
         assert picked == [V("1.0")]
 
     def test_union_terms_negative_minus_positive_drops_prerelease(self) -> None:
@@ -570,7 +558,8 @@ class TestConflictPathPrereleaseAdmission:
         result = negative.union(positive)
         assert result is not None
         assert not result.is_positive()
-        picked = list(result.constraint.filter([V("1.5a1"), V("1.0")]))
+        allowed = require_version_range("c", result.constraint)
+        picked = list(allowed.filter([V("1.5a1"), V("1.0")]))
         assert picked == [V("1.0")]
 
 
@@ -585,8 +574,9 @@ class TestConflictUnionPrereleaseLeak:
     even though no active requirement opted pre-releases in for ``c``.
     """
 
-    def _resolve(self, graph: dict) -> dict:
-        provider = _FilterProvider(graph)
+    @staticmethod
+    def _resolve(graph: DependencyGraph) -> dict[str, Version]:
+        provider = PrereleaseProvider(graph)
         return Resolver(provider, range_type=VersionRange, root_version="0").resolve(
             {"root": VersionRange.singleton(V("1.0"))}
         )
@@ -603,7 +593,8 @@ class TestConflictUnionPrereleaseLeak:
         higher = Term("c", SpecifierSet(">=3.5,<4").to_range(), positive=False)
         merged = capped.intersect(higher)
         assert merged is not None
-        picked = list(merged.constraint.filter([V("3.6b1"), V("3.5"), V("2.5")]))
+        allowed = require_version_range("c", merged.constraint)
+        picked = list(allowed.filter([V("3.6b1"), V("3.5"), V("2.5")]))
         assert picked == [V("3.5"), V("2.5")]
 
     def test_failed_parent_capped_prerelease_does_not_win(self) -> None:
@@ -655,7 +646,7 @@ class TestRedundantTransitivePrereleaseOptIn:
 
     def test_redundant_specifier_authorizes_prerelease(self) -> None:
         """A redundant ``c>=0.5a1`` opts ``c`` into pre-release ``2.0.0a1``."""
-        provider = _FilterProvider(
+        provider = PrereleaseProvider(
             {
                 "a": {V("1.0.0"): {"c": SpecifierSet(">=0.5a1")}},
                 "c": {V("1.0.0"): {}, V("2.0.0a1"): {}},
@@ -671,7 +662,7 @@ class TestRedundantTransitivePrereleaseOptIn:
 
     def test_redundant_opt_in_still_prefers_newer_final(self) -> None:
         """The opt-in admits its pre-release but does not beat a newer final."""
-        provider = _FilterProvider(
+        provider = PrereleaseProvider(
             {
                 "a": {V("1.0.0"): {"c": SpecifierSet(">=0.5a1")}},
                 "c": {V("1.0.0"): {}, V("2.0.0a1"): {}, V("3.0.0"): {}},
@@ -687,7 +678,7 @@ class TestRedundantTransitivePrereleaseOptIn:
 
     def test_redundant_opt_in_from_rejected_parent_does_not_leak(self) -> None:
         """A rejected parent's redundant opt-in is undone on backtracking."""
-        provider = _FilterProvider(
+        provider = PrereleaseProvider(
             {
                 "a": {
                     V("2.0.0"): {
@@ -724,7 +715,7 @@ class TestExclusionFallbackPrerelease:
 
     def test_admits_prerelease_when_only_final_is_unusable(self) -> None:
         """``c``'s only final (1.0) forces ``a>=2.0b1`` against ``a==1.0``."""
-        provider = _FilterProvider(
+        provider = PrereleaseProvider(
             {
                 "a": {V("1.0"): {}, V("2.0"): {}},
                 "c": {
@@ -756,7 +747,7 @@ class TestConstraintPrereleases:
         intersects it with the requirement range; the opt-in survives, so
         ``filter`` admits 2.0b1 rather than falling back to 1.5.
         """
-        provider = _FilterProvider(
+        provider = PrereleaseProvider(
             {
                 "root": {V("1.0"): {"foo": SpecifierSet(">=1.0")}},
                 "foo": {V("2.0b1"): {}, V("1.5"): {}, V("1.0"): {}},

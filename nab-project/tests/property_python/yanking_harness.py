@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
 
-from nab_candidates.file_search import FileMetadataKey, YankAdmissionKey
+from nab_candidates import release_search
+from nab_candidates.file_search import FileMetadataKey, FileSearchKey, YankAdmissionKey
+from nab_project._compat import override
 from nab_provider.errors import YankAdmissionRequiredError
-from nab_provider.index.files import WheelFile
+from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.policy import ExtrasMode
 from nab_provider.provider import Provider
 from nab_provider.requirements.inputs import ProxyConstraints, build_resolver_inputs
@@ -20,10 +21,11 @@ from nab_provider.sources.vcs_admission import VcsConfig
 from nab_provider.targets.markers import dependency_marker_holds
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
+from nab_provider.testing import make_metadata, make_wheel
 from nab_provider.yanked.catalogue import Candidate
 from nab_provider.yanked.files import mark_yanked
 from nab_provider.yanked.search import YankSearchProvider
-from nab_resolver.errors import ResolutionError
+from nab_resolver.errors import ResolutionError, ResolutionTerminatedError
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility
 from nab_test_support.coordinator import make_coordinator
@@ -31,10 +33,17 @@ from nab_test_support.coordinator import make_coordinator
 from .yanking_model import Artifact, Case, Key, Node, Solution, live_completions
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
     from nab_candidates.admission import AdmissionScope
     from nab_provider.yanked.catalogue import CandidateMetadata
+    from nab_resolver.types import RangeProtocol, RootRequirement
+
+# The release trial uses the selected version as part of an extra's metadata key.
+ReleaseKey = str | tuple[str, Version]
+if TYPE_CHECKING:
+    ReleaseRanges = Mapping[ReleaseKey, RangeProtocol[Version]]
+    FileClause = Incompatibility[FileSearchKey, int]
 
 TARGETS = {
     "linux": ResolveTarget.for_declared(
@@ -96,27 +105,26 @@ class Harness:
         self.case = case
         self.artifacts = {item.key: item for item in case.artifacts}
         self.by_url = {item.url: item for item in case.artifacts}
-        listings: dict[str, list[WheelFile]] = {}
-        metadata = {}
+
+        listings: dict[str, list[WheelFile | SdistFile]] = {}
+        metadata: dict[str, str] = {}
         for artifact in case.artifacts:
-            file = WheelFile(
-                filename=f"{artifact.name}-{artifact.version}-py3-none-any.whl",
-                url=artifact.url,
-                version=artifact.version,
-                has_metadata=True,
-                requires_python=None,
-                upload_time=None,
+            wheel = make_wheel(
+                artifact.version, package=artifact.name, url=artifact.url
             )
-            if artifact.yanked:
-                file = mark_yanked(file, reason="withdrawn")
+            file = mark_yanked(wheel, reason="withdrawn") if artifact.yanked else wheel
             listings.setdefault(artifact.name, []).append(file)
-            metadata[file.metadata_url] = (
-                f"Metadata-Version: 2.2\nName: {artifact.name}\nVersion: {artifact.version}\nProvides-Extra: x\n"
-                + "".join(
-                    f"Requires-Dist: {req.text}\n" for req in artifact.dependencies
+            metadata[artifact.url + ".metadata"] = (
+                make_metadata(
+                    artifact.name,
+                    artifact.version,
+                    *(req.text for req in artifact.dependencies),
+                    metadata_version="2.2",
+                    provides_extra=("x",),
                 )
                 + "\n"
             )
+
         listings.setdefault("missing", [])
         self.port = make_coordinator(listings=listings, metadata_by_url=metadata)
         for key in unavailable:
@@ -128,6 +136,7 @@ class Harness:
             self.port.index.store_metadata(
                 artifact.name, artifact.version, None, metadata_url=url
             )
+
         target = TARGETS[case.platform]
         roots = [Requirement(r.text) for r in case.roots]
         constraints = [Requirement(r.text) for r in case.constraints]
@@ -171,7 +180,7 @@ class Harness:
         self.original_new_query = self.search.new_query
         self.current_query = self.search, False
         self.observations: list[Observation] = []
-        self.clauses: list[tuple[AdmissionScope[Candidate], Incompatibility]] = []
+        self.clauses: list[tuple[AdmissionScope[Candidate], FileClause]] = []
         self.error: ResolutionError | None = None
 
     def prepare(self, candidate: Candidate) -> CandidateMetadata | None:
@@ -189,38 +198,37 @@ class Harness:
         self.current_query = query, live_trial
         return query
 
-    def consume_clauses(self, query: YankSearchProvider) -> list[Incompatibility]:
-        clauses = self.original_clauses(query)
-        self.clauses.extend((query.scope, clause) for clause in clauses)
-        return clauses
-
     def resolve(self, *, admission_only: bool = False) -> Solution | None:
-        """Keep actual file identities and extras rather than comparing only versions."""
+        """Check file identities separately from the release-only trial."""
 
-        def observe_clauses(query: YankSearchProvider) -> list[Incompatibility]:
-            return self.consume_clauses(query)
+        def observe_clauses(query: YankSearchProvider) -> list[FileClause]:
+            clauses = self.original_clauses(query)
+            self.clauses.extend((query.scope, clause) for clause in clauses)
+            return clauses
 
-        original_resolve = Resolver.resolve
+        # Limit the extra checks to the release trial. File searches use integer tokens.
+        harness = self
 
-        def observe_resolution(
-            solver: Resolver[Any, Any], *args: Any, **kwargs: Any
-        ) -> dict[Any, Any]:
-            if solver.range_type is not VersionRange:
-                return original_resolve(solver, *args, **kwargs)
+        class ObservedReleaseResolver(Resolver[ReleaseKey, Version]):
+            @override
+            def resolve(
+                self,
+                requirements: ReleaseRanges
+                | Sequence[RootRequirement[ReleaseKey, Version]],
+                constraints: ReleaseRanges | None = None,
+            ) -> dict[ReleaseKey, Version]:
+                def prepare_live(candidate: Candidate) -> CandidateMetadata | None:
+                    allowed = self.solution.get(candidate.package)
+                    assert allowed is not None
+                    assert candidate.version in allowed
+                    assert not candidate.yanked
+                    return harness.original_prepare(candidate)
 
-            def prepare_live(candidate: Candidate) -> CandidateMetadata | None:
-                # Range lookahead may read a wheel before deciding its release.
-                allowed = solver.solution.get(candidate.package)
-                assert allowed is not None
-                assert candidate.version in allowed
-                assert not candidate.yanked
-                return self.original_prepare(candidate)
-
-            with patch.object(self.search.catalogue, "prepare", prepare_live):
-                return original_resolve(solver, *args, **kwargs)
+                with patch.object(harness.search.catalogue, "prepare", prepare_live):
+                    return super().resolve(requirements, constraints)
 
         with (
-            patch.object(Resolver, "resolve", observe_resolution),
+            patch.object(release_search, "Resolver", ObservedReleaseResolver),
             patch.object(self.search.catalogue, "prepare", self.prepare),
             patch.object(self.search, "new_query", self.new_query),
             patch.object(
@@ -244,9 +252,12 @@ class Harness:
                         None,
                     )
                     pins, provider = self.search.resolve(withdrawal=withdrawal)
+            except ResolutionTerminatedError:
+                raise
             except ResolutionError as exc:
                 self.error = exc
                 return None
+
         selected = set()
         for name, version in pins.items():
             if "[" in name:
