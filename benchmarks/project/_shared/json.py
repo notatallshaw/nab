@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
@@ -30,6 +31,12 @@ def read_benchmark_json(path: Path) -> object:
     except RecursionError as exc:
         msg = "benchmark report is nested too deeply to read"
         raise ValueError(msg) from exc
+
+
+def json_sha256(value: object) -> str:
+    """Hash the compact, sorted JSON representation used for benchmark inputs."""
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def valid_wall_time(value: object) -> bool:

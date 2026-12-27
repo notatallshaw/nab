@@ -961,7 +961,6 @@ def test_universal_result_contract_uses_portable_scenario_names(
 
 
 def test_universal_scenario_names_cannot_collide_case_insensitively() -> None:
-
     with pytest.raises(
         ValueError,
         match=(

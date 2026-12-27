@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from benchmarks.project import canary
+from benchmarks.project import canary, profile_scenario, scenarios
 from benchmarks.project._shared import solve
 
 pytestmark = pytest.mark.benchmark
@@ -181,7 +181,6 @@ def test_canary_manifest_rejects_duplicate_scenarios(tmp_path: Path) -> None:
 
 
 def test_manual_canary_strategy_is_explicit() -> None:
-
     explicit = canary.parse_canary_case("quick:requests@lowest-direct")
     default = canary.parse_canary_case("quick:requests")
 
@@ -192,7 +191,6 @@ def test_manual_canary_strategy_is_explicit() -> None:
 
 
 def test_retired_clone_selector_has_actionable_replacement() -> None:
-
     with pytest.raises(
         ValueError,
         match=r"use 'pip:trustllm@lowest'",
@@ -200,17 +198,28 @@ def test_retired_clone_selector_has_actionable_replacement() -> None:
         canary.select_scenarios([canary.CanaryCase("pip-lowest:trustllm", None)])
 
 
+@pytest.mark.parametrize("suffix", ["lowest", "LOWEST-DIRECT"])
 def test_bare_canary_discovery_rejects_a_strategy_clone(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
 ) -> None:
     scenarios_dir = tmp_path / "scenarios"
     _write_scenario(scenarios_dir / "quick.toml")
-    _write_scenario(scenarios_dir / "quick-lowest.toml")
+    _write_scenario(scenarios_dir / f"quick-{suffix}.toml")
     monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
 
     with pytest.raises(ValueError, match="legacy strategy-clone"):
         canary.find_scenario("example")
+
+
+def test_bare_canary_name_skips_universal_scenarios(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_scenario(tmp_path / "Universal.toml")
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", tmp_path)
+
+    assert canary.find_scenario("example") is None
 
 
 @pytest.mark.parametrize(
@@ -224,7 +233,6 @@ def test_bare_canary_discovery_rejects_a_strategy_clone(
     ],
 )
 def test_result_directory_label_accepts_one_component(label: str) -> None:
-
     assert canary._result_directory_label(label) == label
 
 
@@ -248,7 +256,6 @@ def test_result_directory_label_accepts_one_component(label: str) -> None:
     ],
 )
 def test_result_directory_label_rejects_escaping_or_nested_paths(label: str) -> None:
-
     with pytest.raises(
         argparse.ArgumentTypeError,
         match="commit label must use a portable ASCII filename",
@@ -285,7 +292,6 @@ def test_result_directory_label_rejects_escaping_or_nested_paths(label: str) -> 
 def test_result_directory_label_rejects_nonportable_windows_names(
     label: str,
 ) -> None:
-
     with pytest.raises(argparse.ArgumentTypeError):
         canary._result_directory_label(label)
 
@@ -357,81 +363,49 @@ def test_find_scenario_reads_a_real_toml_inside_scenarios_dir(
     scenarios_dir = tmp_path / "scenarios"
     expected = _write_scenario(scenarios_dir / "inside.toml")
     monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", scenarios_dir)
 
     assert canary.find_scenario("inside:example") == expected
+    assert profile_scenario.find_scenario("inside:example") == ("example", expected)
 
 
-def test_find_scenario_rejects_parent_traversal_to_a_real_toml(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "stem", ["../outside", r"..\outside", r"C:\outside", "absolute"]
+)
+def test_qualified_scenario_requires_a_file_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str
 ) -> None:
-    scenarios_dir = tmp_path / "scenarios"
-    scenarios_dir.mkdir()
-    _write_scenario(tmp_path / "outside.toml")
-    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
-
-    with pytest.raises(ValueError, match="scenario file stem must use a portable"):
-        canary.find_scenario("../outside:example")
-
-
-def test_find_scenario_rejects_absolute_path_to_a_real_toml(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    scenarios_dir = tmp_path / "scenarios"
-    scenarios_dir.mkdir()
+    directory = tmp_path / "scenarios"
+    directory.mkdir()
     outside = tmp_path / "outside.toml"
     _write_scenario(outside)
-    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", directory)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", directory)
 
+    spec = f"{outside.with_suffix('') if stem == 'absolute' else stem}:example"
     with pytest.raises(ValueError, match="scenario file stem must use a portable"):
-        canary.find_scenario(f"{outside.with_suffix('')}:example")
-
-
-def test_find_scenario_rejects_windows_parent_traversal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    scenarios_dir = tmp_path / "scenarios"
-    scenarios_dir.mkdir()
-    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
-
+        canary.find_scenario(spec)
     with pytest.raises(ValueError, match="scenario file stem must use a portable"):
-        canary.find_scenario("..\\outside:example")
+        profile_scenario.find_scenario(spec)
 
 
-def test_find_scenario_rejects_symlink_outside_scenarios_dir(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("selector", ["linked:example", "example"])
+def test_scenario_file_must_remain_in_the_configured_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selector: str
 ) -> None:
-    scenarios_dir = tmp_path / "scenarios"
-    scenarios_dir.mkdir()
+    directory = tmp_path / "scenarios"
     outside = tmp_path / "outside.toml"
     _write_scenario(outside)
-    link = scenarios_dir / "linked.toml"
+    link = directory / "linked.toml"
     _write_scenario(link)
     _resolve_path_as(monkeypatch, link, outside)
-    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
+    monkeypatch.setattr(canary, "SCENARIOS_DIR", directory)
+    monkeypatch.setattr(scenarios, "SCENARIOS_DIR", directory)
 
     with pytest.raises(ValueError, match="resolves outside SCENARIOS_DIR"):
-        canary.find_scenario("linked:example")
-
-
-def test_bare_scenario_rejects_symlink_outside_scenarios_dir(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    scenarios_dir = tmp_path / "scenarios"
-    scenarios_dir.mkdir()
-    outside = tmp_path / "outside.toml"
-    _write_scenario(outside)
-    link = scenarios_dir / "linked.toml"
-    _write_scenario(link)
-    _resolve_path_as(monkeypatch, link, outside)
-    monkeypatch.setattr(canary, "SCENARIOS_DIR", scenarios_dir)
-
-    with pytest.raises(ValueError, match="resolves outside SCENARIOS_DIR"):
-        canary.find_scenario("example")
+        canary.find_scenario(selector)
+    with pytest.raises(ValueError, match="linked"):
+        profile_scenario.find_scenario(selector)
 
 
 def test_missing_scenario_exits_before_creating_results(

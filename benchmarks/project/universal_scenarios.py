@@ -349,6 +349,18 @@ def _text(scenario: Mapping[str, object], name: str, key: str) -> str:
     return value
 
 
+def _validate_fields(name: str, scenario: Mapping[str, object]) -> None:
+    unknown = sorted(scenario.keys() - UNIVERSAL_SCENARIO_KEYS)
+    if unknown:
+        msg = f"{name}: unknown scenario setting(s): {', '.join(unknown)}"
+        raise ValueError(msg)
+
+    for key in ("python", "platforms", "requirements"):
+        if key not in scenario:
+            msg = f"{name}: missing required setting {key!r}"
+            raise ValueError(msg)
+
+
 def _validate_platforms(name: str, platforms: list[str]) -> None:
     seen: set[str] = set()
     for platform in platforms:
@@ -364,15 +376,7 @@ def prepare_scenario(
 ) -> PreparedScenario:
     """Validate one scenario before the runner opens any result files."""
     _validate_scenario_names([name])
-    unknown = sorted(scenario.keys() - UNIVERSAL_SCENARIO_KEYS)
-    if unknown:
-        msg = f"{name}: unknown scenario setting(s): {', '.join(unknown)}"
-        raise ValueError(msg)
-
-    for key in ("python", "platforms", "requirements"):
-        if key not in scenario:
-            msg = f"{name}: missing required setting {key!r}"
-            raise ValueError(msg)
+    _validate_fields(name, scenario)
 
     python_spec = scenario["python"]
     if not isinstance(python_spec, str) or not python_spec:

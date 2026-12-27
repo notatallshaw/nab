@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from benchmarks.project import compare, scenarios
+from benchmarks.project._shared.json import json_sha256
 
 if TYPE_CHECKING:
     from benchmarks.project._shared.source import SourceState
@@ -24,6 +27,7 @@ _UNSUPPORTED_LOGICAL = ("cases:nope",)
 _INAPPLICABLE_LOGICAL = ("cases:host",)
 _DIGIT_LIMIT_VERSION = "1." + "0" * 5_000
 _REQUIRES_MATCHING_HOST_LOGICAL = ("cases:host",)
+_AVAILABLE_LOGICAL = _COMPLETED_LOGICAL + _UNSUPPORTED_LOGICAL + _INAPPLICABLE_LOGICAL
 
 
 def _execution_keys(logical_keys: tuple[str, ...]) -> list[str]:
@@ -69,9 +73,7 @@ def _manifest(
     source: SourceState,
     settings: dict[str, object],
 ) -> dict[str, object]:
-    available_logical = tuple(
-        sorted(_COMPLETED_LOGICAL + _UNSUPPORTED_LOGICAL + _INAPPLICABLE_LOGICAL)
-    )
+    available_logical = tuple(sorted(_AVAILABLE_LOGICAL))
     completed_execution = _execution_keys(_COMPLETED_LOGICAL)
     return {
         "benchmark_schema": compare.MANIFEST_SCHEMA,
@@ -119,7 +121,7 @@ def _result_payload(
         "corpus_hash": manifest["corpus_hash"],
         "logical_key": "cases:done",
         "execution_key": execution_key,
-        "settings_hash": compare._settings_hash(manifest["settings"]),
+        "settings_hash": json_sha256(manifest["settings"]),
         "python_version": "3.12",
         "requirements": ["demo>=1"],
         "constraints": ["support<3"],
@@ -275,6 +277,9 @@ def test_pin_changes_reports_each_changed_package() -> None:
         pytest.param(None, {"commit": "other"}, id="wrong-label"),
         pytest.param(None, {"mode": "default"}, id="wrong-mode"),
         pytest.param(
+            None, {"selected_files": []}, id="executions-without-selected-file"
+        ),
+        pytest.param(
             None,
             {"completed_logical_keys": ["cases:done", "cases:host"]},
             id="overlapping-partition",
@@ -329,6 +334,83 @@ def test_load_run_requires_boolean_source_flags(tmp_path: Path, field: str) -> N
 
     with pytest.raises(compare.ComparisonError, match="source is not clean"):
         compare.load_run(run_dir)
+
+
+@pytest.mark.parametrize("omitted", ["outside:extra", "cases:extra"])
+def test_selected_files_account_for_every_declared_scenario(
+    tmp_path: Path, omitted: str
+) -> None:
+    run = _write_run(tmp_path, "run", source_commit="a" * 40)
+
+    # Add only a declared scenario. Leave the selection and results unchanged.
+    available = tuple(sorted((*_AVAILABLE_LOGICAL, omitted)))
+    _rewrite_json(
+        run / compare.MANIFEST_FILENAME,
+        available_logical_keys=available,
+        available_execution_keys=_execution_keys(available),
+    )
+
+    with pytest.raises(compare.ComparisonError, match="logical benchmark partition"):
+        compare.load_run(run)
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    ["highest", "lowest-direct", None],
+    ids=["default", "other", "absent"],
+)
+def test_recorded_strategy_must_match_the_execution(
+    tmp_path: Path, strategy: str | None
+) -> None:
+    run = _write_run(tmp_path, "run", source_commit="a" * 40)
+    _rewrite_json(
+        run / "cases-lowest" / "done.json",
+        "input",
+        resolution=strategy if strategy is not None else _DELETE,
+    )
+
+    with pytest.raises(compare.ComparisonError, match="resolution"):
+        compare.load_run(run)
+
+
+def test_comparison_requires_a_complete_directory_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _write_run(tmp_path, "run", source_commit="a" * 40)
+    hidden = run / "previous"
+    hidden.mkdir()
+    (hidden / "stale.json").write_text("{}")
+    scan = os.scandir
+
+    def scan_except_previous(
+        path: str | Path,
+    ) -> AbstractContextManager[Iterator[os.DirEntry[str]]]:
+        if Path(path) == hidden:
+            raise PermissionError(path)
+
+        return scan(path)
+
+    with monkeypatch.context() as restricted:
+        restricted.setattr(os, "scandir", scan_except_previous)
+        with pytest.raises(
+            compare.ComparisonError, match="unreadable benchmark directory"
+        ):
+            compare.load_run(run)
+
+
+def test_comparison_skips_only_the_reserved_result_directories(tmp_path: Path) -> None:
+    run = _write_run(tmp_path, "run", source_commit="a" * 40)
+    reserved = run / "universal"
+    reserved.mkdir()
+    (reserved / "separate.json").write_text("{}")
+
+    assert sorted(compare.load_run(run).results) == _execution_keys(_COMPLETED_LOGICAL)
+
+    # Rename in two steps on filesystems that fold case.
+    renamed = reserved.rename(run / "other")
+    renamed.rename(run / "Universal")
+    with pytest.raises(compare.ComparisonError, match="non-portable casing"):
+        compare.load_run(run)
 
 
 def test_load_run_rejects_a_schema_three_manifest(tmp_path: Path) -> None:
