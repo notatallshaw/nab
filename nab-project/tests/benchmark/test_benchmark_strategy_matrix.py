@@ -12,7 +12,7 @@ from operator import setitem
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Literal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from packaging.tags import Tag
@@ -24,6 +24,7 @@ from benchmarks.project._shared import config
 from nab_provider.index.config import IndexConfig, SimpleSerialization
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
+from nab_provider.sources.vcs_admission import VcsPolicy
 from nab_provider.stats import ProviderStats
 from nab_provider.targets.model import ResolveTarget
 from nab_resolver.resolver import ResolverStats
@@ -1579,28 +1580,21 @@ def test_parse_vcs_require_pin_rejects_other_types(
         )
 
 
-def test_parse_vcs_policy_normalizes_type_errors() -> None:
-
-    class InvalidPolicy:
-        """Make Enum lookup fail while comparing a scenario value."""
-
-        def __hash__(self) -> int:
-            return hash("allow")
-
-        def __eq__(self, _other: object) -> bool:
-            raise TypeError("policy values cannot be compared")
-
-        def __repr__(self) -> str:
-            return "<invalid policy>"
-
+def test_parse_vcs_policy_normalizes_type_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Enum implementations differ in how they recover from a failed comparison.
+    problem = TypeError("policy values cannot be compared")
+    monkeypatch.setattr(VcsPolicy, "_missing_", Mock(side_effect=problem))
     message = (
         "example: vcs_policy must be one of"
-        " ['allow', 'block', 'declared'], got <invalid policy>"
+        " ['allow', 'block', 'declared'], got 'invalid'"
     )
-    with pytest.raises(ValueError, match=re.escape(message)) as exc_info:
-        config.parse_vcs_policy("example", {"vcs_policy": InvalidPolicy()})
 
-    assert isinstance(exc_info.value.__cause__, TypeError)
+    with pytest.raises(ValueError, match=re.escape(message)) as exc_info:
+        config.parse_vcs_policy("example", {"vcs_policy": "invalid"})
+
+    assert exc_info.value.__cause__ is problem
 
 
 @pytest.mark.parametrize(

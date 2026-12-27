@@ -13,7 +13,7 @@ import sys
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import NamedTuple, NoReturn
+from typing import NamedTuple, NoReturn, TypeGuard
 
 from ._shared.json import read_benchmark_json
 from ._shared.source import same_clean_source
@@ -123,8 +123,14 @@ def _manifest_lists(data: dict[str, object]) -> dict[str, list[str]]:
     return lists
 
 
+def _has_fields(
+    value: object, expected: frozenset[str]
+) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict) and value.keys() == expected
+
+
 def _is_sha256(value: object) -> bool:
-    return bool(
+    return (
         isinstance(value, str)
         and len(value) == 64
         and all(character in "0123456789abcdef" for character in value)
@@ -132,8 +138,9 @@ def _is_sha256(value: object) -> bool:
 
 
 def _validate_settings(value: object, run_dir: Path) -> None:
-    if not isinstance(value, dict) or frozenset(value) != _STANDARD_SETTINGS_FIELDS:
+    if not _has_fields(value, _STANDARD_SETTINGS_FIELDS):
         _fail(f"invalid standard benchmark settings: {run_dir}")
+
     timeout = value["wall_timeout_seconds"]
     if (
         value["dist_policy"] != "wheel-or-sdist"
@@ -146,8 +153,9 @@ def _validate_settings(value: object, run_dir: Path) -> None:
         _fail(f"invalid standard benchmark settings: {run_dir}")
 
     host = value["host"]
-    if not isinstance(host, dict) or frozenset(host) != _HOST_IDENTITY_FIELDS:
+    if not _has_fields(host, _HOST_IDENTITY_FIELDS):
         _fail(f"invalid standard benchmark host identity: {run_dir}")
+
     marker_environment = host["marker_environment"]
     if (
         not isinstance(host["python"], str)
@@ -222,7 +230,11 @@ def _validate_manifest_identity(
     data: dict[str, object],
     run_dir: Path,
 ) -> dict[str, list[str]]:
-    if data["benchmark_schema"] != MANIFEST_SCHEMA or data["complete"] is not True:
+    schema = data["benchmark_schema"]
+    if type(schema) is not int or schema != MANIFEST_SCHEMA:
+        _fail(f"expected standard benchmark schema {MANIFEST_SCHEMA} in {run_dir}")
+
+    if data["complete"] is not True:
         _fail(f"standard benchmark run is not complete: {run_dir}")
     if data["commit"] != run_dir.name:
         _fail(f"standard benchmark manifest does not own {run_dir}")
@@ -295,8 +307,9 @@ def _validate_manifest_partitions(
 
 def _validate_manifest(run_dir: Path) -> tuple[dict[str, object], dict[str, str]]:
     data = _read_json(run_dir / MANIFEST_FILENAME)
-    if not isinstance(data, dict) or frozenset(data) != _MANIFEST_FIELDS:
+    if not _has_fields(data, _MANIFEST_FIELDS):
         _fail(f"invalid standard benchmark manifest: {run_dir}")
+
     lists = _validate_manifest_identity(data, run_dir)
     return data, _validate_manifest_partitions(lists, run_dir)
 

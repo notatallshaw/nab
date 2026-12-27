@@ -97,9 +97,10 @@ def valid_statistics(stats: object, packages: int) -> TypeGuard[dict[str, int | 
         if name != "wall_time_seconds" and (type(value) is not int or value < 0):
             return False
 
-    elapsed = stats["wall_time_seconds"]
-    return (
-        stats["packages_resolved"] == packages
-        and valid_wall_time(elapsed)
-        and stats.get("yanked_proxy_rounds", 0) <= stats["rounds"]
-    )
+    if (
+        stats["packages_resolved"] != packages
+        or stats.get("yanked_proxy_rounds", 0) > stats["rounds"]
+    ):
+        return False
+
+    return valid_wall_time(stats["wall_time_seconds"])
