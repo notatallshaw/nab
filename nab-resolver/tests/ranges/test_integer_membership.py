@@ -80,7 +80,7 @@ class _TrackedFloat(float):
     ],
 )
 def test_membership_matches_fresh_and_reused_scan(
-    intervals: tuple[Interval, ...],
+    intervals: tuple[Interval[Bound], ...],
     probes: tuple[Bound, ...],
     expected: tuple[bool, ...],
 ) -> None:
