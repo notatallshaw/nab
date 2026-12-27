@@ -13,13 +13,11 @@ __lazy_modules__ = (
     "nab_provider.sources.archive",
     "os",
     "pathlib",
-    "shutil",
     "tempfile",
 )
 
 import hashlib
 import os
-import shutil
 import tempfile
 from contextlib import suppress
 from pathlib import Path
@@ -153,7 +151,7 @@ def _cached_archive_root(target: Path) -> Path | None:
     try:
         encoded_name = (target / _ROOT_MARKER).read_text(encoding="ascii")
         root_name = os.fsdecode(bytes.fromhex(encoded_name))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, ValueError):
         return None
 
     if root_name in {".", ".."} or Path(root_name).name != root_name:
@@ -186,13 +184,12 @@ def _verified_hashes(target: Path) -> set[tuple[str, str]]:
     }
 
 
-# Cold extraction needs the tar data filter that some Python 3.10 builds lack.
 def _extract_archive(
     cache_dir: Path,
     digest: str,
     data: bytes,
     verified: tuple[tuple[str, str], ...],
-) -> Path:  # pragma: no cover (tar data filter)
+) -> Path:
     """Extract ``data`` under ``cache_dir`` keyed by ``digest``; return the root.
 
     The archive's payload is published at ``_TREE_DIR`` inside the entry, with
@@ -209,73 +206,79 @@ def _extract_archive(
     cache path never holds a partial tree.
     """
     target = cache_dir / digest
+    repair = path_state(target) is PathState.DIRECTORY
+    if repair:
+        root = _published_archive_root(target)
+        if root is not None:
+            return root
 
-    if _published_archive_root(target) is None:
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = Path(
-                tempfile.mkdtemp(dir=cache_dir, prefix=f"{digest}.", suffix=".tmp")
-            )
-        except OSError as exc:
-            raise _cache_write_error(exc) from exc
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            dir=cache_dir,
+            prefix=f"{digest}.",
+            suffix=".tmp",
+            ignore_cleanup_errors=True,
+        ) as directory:
+            tmp = Path(directory)
+            if repair and not target.is_symlink():
+                # Clean up stale files in private. Walking the shared path could
+                # delete another writer's newly published files.
+                old = tmp / "old"
+                with suppress(FileNotFoundError):
+                    target.rename(old)
 
-        try:
-            unpacked = tmp / "unpacked"
-            unpacked.mkdir()
+                # Only an incomplete directory belongs to this cleanup. A peer
+                # can replace the entry after the initial lookup.
+                if old.is_symlink() or path_state(old) not in (
+                    PathState.ABSENT,
+                    PathState.DIRECTORY,
+                ):
+                    old.rename(target)
+                    msg = f"expected an archive cache directory at {target}"
+                    raise UnsupportedSdistError(msg)
 
-            try:
-                root = extract_sdist_archive(data, unpacked, allow_zip=False)
-            except ValueError as exc:
-                msg = f"archive could not be extracted: {exc}"
-                raise UnsupportedSdistError(msg) from exc
+                if _published_archive_root(old) is not None:
+                    old.rename(target)
+                    return _extracted_root(target)
 
-            # Keep the archive's basename below a fixed payload directory so
-            # it cannot collide with the cache's bookkeeping.
-            root_name = "" if root == unpacked.resolve() else root.name
-            tree = tmp / _TREE_DIR
-            if root_name:
-                tree.mkdir()
-                root.replace(tree / root_name)
-            else:
-                root.replace(tree)
-            with suppress(FileNotFoundError):
-                unpacked.rmdir()
+            stage = _stage_archive(tmp, data, verified)
+            stage.rename(target)
+    except OSError as exc:
+        winner = _published_archive_root(target)
+        if winner is not None:
+            return winner
 
-            record = "\n".join(
-                f"{algorithm}={hex_digest}" for algorithm, hex_digest in verified
-            )
-            (tmp / _HASHES_MARKER).write_text(record, encoding="utf-8")
-            (tmp / _ROOT_MARKER).write_text(
-                os.fsencode(root_name).hex(), encoding="ascii"
-            )
-            (tmp / _COMPLETE_MARKER).touch()
-
-            try:
-                tmp.rename(target)
-            except OSError as exc:
-                # The cache path is taken.  A marker there means another run
-                # got there first; without one it is a partial left by an
-                # interrupted run.
-                if _published_archive_root(target) is None:
-                    shutil.rmtree(target, ignore_errors=True)
-                    with suppress(OSError):
-                        tmp.rename(target)
-                if _published_archive_root(target) is None:
-                    msg = f"extracted archive could not be moved into place: {exc}"
-                    raise UnsupportedSdistError(msg) from exc
-        except OSError as exc:
-            raise _cache_write_error(exc) from exc
-        finally:
-            # A successful rename leaves nothing here; any other exit, an
-            # interrupt included, would leak the temp tree.
-            shutil.rmtree(tmp, ignore_errors=True)
+        msg = f"archive cache entry could not be written: {exc}"
+        raise UnsupportedSdistError(msg) from exc
 
     return _extracted_root(target)
 
 
-def _cache_write_error(exc: OSError) -> UnsupportedSdistError:
-    """Return the error for an archive-cache write that failed with ``exc``."""
-    return UnsupportedSdistError(f"archive cache entry could not be written: {exc}")
+def _stage_archive(
+    tmp: Path, data: bytes, verified: tuple[tuple[str, str], ...]
+) -> Path:
+    """Prepare the payload and all three cache records before publication."""
+    stage = tmp / "new"
+    stage.mkdir(mode=0o700)
+    tree = stage / _TREE_DIR
+    tree.mkdir()
+
+    try:
+        root = extract_sdist_archive(data, tree, allow_zip=False)
+    except ValueError as exc:
+        msg = f"archive could not be extracted: {exc}"
+        raise UnsupportedSdistError(msg) from exc
+
+    # The extractor resolves the destination, including a symlinked cache path.
+    root_name = "" if root == tree.resolve() else root.name
+    record = "\n".join(
+        f"{algorithm}={hex_digest}" for algorithm, hex_digest in verified
+    )
+    (stage / _HASHES_MARKER).write_text(record, encoding="utf-8")
+    (stage / _ROOT_MARKER).write_text(os.fsencode(root_name).hex(), encoding="ascii")
+    (stage / _COMPLETE_MARKER).touch()
+    return stage
 
 
 def _extracted_root(target: Path) -> Path:
