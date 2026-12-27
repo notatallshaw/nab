@@ -26,7 +26,7 @@ from packaging.version import Version
 from nab_resolver.resolver import Resolver
 from nab_test_support.conflicts import resolve_or_prove_conflict
 
-from ..packaging_provider import PackagingProvider
+from ..packaging_provider import DependencyGraph, PrereleaseProvider
 from .strategies import PROPERTY_SETTINGS
 
 pytestmark = pytest.mark.property
@@ -37,24 +37,10 @@ _SPECS = ["", ">=1.0", ">=2.0", "==1.0", "==2.0", ">=2.0b1", "<2.0", "!=1.5", "~
 _RANGE_SPECS = ["", ">=1.0", "<2.0", ">=1.0,<2.0", "==1.5", "!=1.5", ">=2.0b1"]
 
 
-class _FilterProvider(PackagingProvider):
-    """Selects via ``version_range.filter`` like the real PyPI provider."""
-
-    def choose_version(
-        self, package: str, version_range: VersionRange
-    ) -> Version | None:
-        return next(iter(version_range.filter(self._get_versions(package))), None)
-
-    def has_satisfying_version(self, package: str, version_range: VersionRange) -> bool:
-        return self.choose_version(package, version_range) is not None
-
-
 @st.composite
-def _prerelease_graphs(
-    draw: st.DrawFn,
-) -> tuple[dict[str, dict[Version, dict[str, SpecifierSet]]], dict[str, SpecifierSet]]:
+def _prerelease_graphs(draw: st.DrawFn) -> DependencyGraph:
     """Small graphs over a/b/c/d whose version pool mixes finals and pre-releases."""
-    graph: dict[str, dict[Version, dict[str, SpecifierSet]]] = {}
+    graph: DependencyGraph = {}
     for pkg in _PKGS:
         versions = draw(
             st.lists(st.sampled_from(_VERSIONS), min_size=1, max_size=3, unique=True)
@@ -71,13 +57,13 @@ def _prerelease_graphs(
         for dep in draw(st.lists(st.sampled_from(_PKGS), min_size=1, unique=True))
     }
     graph["root"] = {Version("1.0"): root_deps}
-    return graph, root_deps
+    return graph
 
 
 def _active_specs(
     package: str,
     solution: dict[str, Version],
-    graph: dict[str, dict[Version, dict[str, SpecifierSet]]],
+    graph: DependencyGraph,
 ) -> list[SpecifierSet]:
     specs: list[SpecifierSet] = []
     for parent, version in solution.items():
@@ -90,7 +76,7 @@ def _active_specs(
 def _has_valid_final_dropin(
     package: str,
     solution: dict[str, Version],
-    graph: dict[str, dict[Version, dict[str, SpecifierSet]]],
+    graph: DependencyGraph,
     specs: list[SpecifierSet],
 ) -> bool:
     """A final of ``package`` that satisfies the active specs and whose own
@@ -112,17 +98,11 @@ def _has_valid_final_dropin(
 class TestNoUnauthorizedPrereleaseDropIn:
     """No package resolves to a pre-release when an unrequested final fits."""
 
-    @given(graph_and_roots=_prerelease_graphs())
+    @given(graph=_prerelease_graphs())
     @PROPERTY_SETTINGS
-    def test_no_unauthorized_prerelease_dropin(
-        self,
-        graph_and_roots: tuple[
-            dict[str, dict[Version, dict[str, SpecifierSet]]], dict[str, SpecifierSet]
-        ],
-    ) -> None:
-        graph, _root_deps = graph_and_roots
+    def test_no_unauthorized_prerelease_dropin(self, graph: DependencyGraph) -> None:
         resolver = Resolver(
-            _FilterProvider(graph),
+            PrereleaseProvider(graph),
             range_type=VersionRange,
             root_version="0",
             max_iterations=2000,

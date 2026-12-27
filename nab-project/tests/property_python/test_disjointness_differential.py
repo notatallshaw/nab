@@ -42,9 +42,9 @@ PYTHONS = ("3.10", "3.11")
 EXTRA_DECLS = ("aa", "b-b", "c-c")
 # Unnormalised forms a marker may carry for each declared extra,
 # plus one undeclared name; same shape for groups.
-EXTRA_SPELLINGS = ("aa", "AA", "b-b", "B.B", "b_b", "c-c", "C_C", "zz")
+EXTRA_NAMES = ("aa", "AA", "b-b", "B.B", "b_b", "c-c", "C_C", "zz")
 GROUP_DECLS = ("dev", "test-g")
-GROUP_SPELLINGS = ("dev", "DEV", "test-g", "Test_G", "qq")
+GROUP_NAMES = ("dev", "DEV", "test-g", "Test_G", "qq")
 
 # The declared pools as plain string lists, for the seeded sampler below.
 EXTRA_DECL_POOL: list[str] = list(EXTRA_DECLS)
@@ -54,17 +54,21 @@ env_atoms = st.one_of(
     st.sampled_from([f'sys_platform == "{p}"' for p in PLATFORMS]),
     st.sampled_from([f'python_version == "{v}"' for v in PYTHONS]),
 )
+
+
+def _membership(name: str, negate: bool, variable: str) -> str:
+    operator = "not in" if negate else "in"
+    return f'"{name}" {operator} {variable}'
+
+
 extra_atoms = st.builds(
-    lambda spelling, negate: f'"{spelling}" {"not in" if negate else "in"} extras',
-    st.sampled_from(EXTRA_SPELLINGS),
-    st.booleans(),
+    _membership, st.sampled_from(EXTRA_NAMES), st.booleans(), st.just("extras")
 )
 group_atoms = st.builds(
-    lambda spelling, negate: (
-        f'"{spelling}" {"not in" if negate else "in"} dependency_groups'
-    ),
-    st.sampled_from(GROUP_SPELLINGS),
+    _membership,
+    st.sampled_from(GROUP_NAMES),
     st.booleans(),
+    st.just("dependency_groups"),
 )
 atoms = st.one_of(env_atoms, extra_atoms, group_atoms)
 
@@ -88,7 +92,13 @@ def package_entries(draw: st.DrawFn) -> list[Package]:
     out = []
     for i in range(n):
         marker = None if draw(st.integers(0, 9)) == 0 else draw(markers())
-        out.append(Package(name="pkg", version=Version(f"{i + 1}.0"), marker=marker))
+        out.append(
+            Package(
+                name=canonicalize_name("pkg"),
+                version=Version(f"{i + 1}.0"),
+                marker=marker,
+            )
+        )
     return out
 
 
@@ -114,8 +124,8 @@ def environment_maps(draw: st.DrawFn) -> dict[str, dict[str, str]]:
 
 
 member_items = st.one_of(
-    st.tuples(st.just(KIND_EXTRA), st.sampled_from(EXTRA_SPELLINGS)),
-    st.tuples(st.just(KIND_GROUP), st.sampled_from(GROUP_SPELLINGS)),
+    st.tuples(st.just(KIND_EXTRA), st.sampled_from(EXTRA_NAMES)),
+    st.tuples(st.just(KIND_GROUP), st.sampled_from(GROUP_NAMES)),
 )
 
 exclusive_sets = st.lists(
@@ -158,13 +168,16 @@ def _model_collides(
                 }
                 if any(len(s & active) >= 2 for s in canon_sets):
                     continue
-                ctx: dict[str, object] = dict(env)
-                ctx["extras"] = frozenset(extras_subset)
-                ctx["dependency_groups"] = frozenset(groups_subset)
+
+                context: dict[str, str | frozenset[str]] = {
+                    **env,
+                    "extras": frozenset(extras_subset),
+                    "dependency_groups": frozenset(groups_subset),
+                }
                 matching = [
-                    p
-                    for p in packages
-                    if p.marker is None or p.marker.evaluate(ctx)  # type: ignore[arg-type]
+                    package
+                    for package in packages
+                    if package.marker is None or package.marker.evaluate(context)
                 ]
                 if len(matching) >= 2:
                     return True
@@ -248,12 +261,15 @@ def _random_marker(rng: random.Random) -> Marker | None:
             variable = rng.choice(("sys_platform", "python_version"))
             pool = PLATFORMS if variable == "sys_platform" else PYTHONS
             parts.append(f'{variable} == "{rng.choice(pool)}"')
-        elif kind == "extra":
-            op = "not in" if rng.random() < 0.5 else "in"
-            parts.append(f'"{rng.choice(EXTRA_SPELLINGS)}" {op} extras')
         else:
-            op = "not in" if rng.random() < 0.5 else "in"
-            parts.append(f'"{rng.choice(GROUP_SPELLINGS)}" {op} dependency_groups')
+            negate = rng.random() < 0.5
+            if kind == "extra":
+                parts.append(_membership(rng.choice(EXTRA_NAMES), negate, "extras"))
+            else:
+                parts.append(
+                    _membership(rng.choice(GROUP_NAMES), negate, "dependency_groups")
+                )
+
     text = parts[0]
     for part in parts[1:]:
         text += rng.choice((" and ", " or ")) + part

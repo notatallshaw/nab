@@ -33,7 +33,7 @@ from hypothesis import strategies as st
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover - 3.10 fallback
-    import tomli as tomllib  # type: ignore[no-redef]
+    import tomli as tomllib
 
 from packaging.pylock import Pylock
 
@@ -45,6 +45,7 @@ from nab_project.conflicts import (
 )
 from nab_project.lockfile.model import IndexPin, LockInput, TargetLock, WheelArtifact
 from nab_project.lockfile.pylock import write_lock
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 
@@ -124,11 +125,6 @@ def _base_target(env_forks: EnvForks) -> ResolveTarget:
     )
 
 
-def _environment(env_forks: EnvForks) -> dict[str, str]:
-    """Build the marker environment for one generated environment."""
-    return dict(_base_target(env_forks).marker_env)
-
-
 def _build_input(case: list[EnvForks]) -> LockInput:
     """Assemble the per-tuple ``LockInput`` for the generated forks."""
     targets: dict[str, TargetLock] = {}
@@ -178,12 +174,12 @@ class TestQuoteSelectAgreesWithForkPins:
         text = write_lock(_build_input(case))
         pylock = Pylock.from_dict(tomllib.loads(text))
         for env_forks in case:
-            env = _environment(env_forks)
+            env = marker_environment(_base_target(env_forks).marker_env)
             for member in MEMBERS:
                 selected = {
                     str(pkg.name): str(pkg.version)
                     for pkg, _artifact in pylock.select(
-                        environment=env,  # type: ignore[arg-type]
+                        environment=env,
                         extras={member},
                         dependency_groups=(),
                     )
@@ -209,7 +205,7 @@ class TestForkAndBaseInstallSets:
         pylock = Pylock.from_dict(tomllib.loads(text))
 
         for env_forks in case:
-            env = _environment(env_forks)
+            env = _base_target(env_forks).marker_env
             contexts: list[tuple[frozenset[str], dict[str, str]]] = [
                 (
                     frozenset(),
@@ -219,12 +215,12 @@ class TestForkAndBaseInstallSets:
                 (frozenset({"b"}), dict(env_forks.fork_pins["b"])),
             ]
             for extras, expected in contexts:
-                ctx: dict[str, object] = dict(env)
+                ctx: dict[str, str | frozenset[str]] = dict(env)
                 ctx["extras"] = extras
                 ctx["dependency_groups"] = frozenset()
                 fired: dict[str, list[str]] = {}
                 for p in pylock.packages:
-                    if p.marker is None or p.marker.evaluate(ctx):  # type: ignore[arg-type]
+                    if p.marker is None or p.marker.evaluate(ctx):
                         fired.setdefault(str(p.name), []).append(str(p.version))
                 for name, vers in fired.items():
                     assert len(vers) == 1, (

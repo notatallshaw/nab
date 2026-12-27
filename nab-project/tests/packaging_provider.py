@@ -5,19 +5,24 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from packaging.ranges import VersionRange
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
+from nab_project._compat import override
+from nab_provider.ranges import require_version_range
+from nab_resolver.resolver import BaseProvider
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from packaging.specifiers import SpecifierSet
-    from packaging.version import Version
+    from nab_resolver.types import RangeProtocol
 
-    from nab_resolver.types import Incompatibility, RangeProtocol
+__all__ = ["DependencyGraph", "PackagingProvider", "PrereleaseProvider"]
 
-__all__ = ["PackagingProvider"]
+DependencyGraph = dict[str, dict[Version, dict[str, SpecifierSet]]]
 
 
-class PackagingProvider:
+class PackagingProvider(BaseProvider[str, Version]):
     """In-memory provider using PEP 440 versions.
 
     Packages are strings, versions are :class:`packaging.version.Version`,
@@ -25,32 +30,26 @@ class PackagingProvider:
     converted to :class:`packaging.ranges.VersionRange` for the resolver.
     """
 
-    def __init__(
-        self,
-        packages: dict[str, dict[Version, dict[str, SpecifierSet]]],
-    ) -> None:
+    def __init__(self, packages: DependencyGraph) -> None:
         """Create a provider from a package graph."""
         self._packages = packages
 
     def _get_versions(self, package: str) -> list[Version]:
-        if package not in self._packages:
-            return []
-        return sorted(self._packages[package].keys(), reverse=True)
+        return sorted(self._packages.get(package, {}), reverse=True)
 
     def choose_version(
         self, package: str, version_range: RangeProtocol[Version]
     ) -> Version | None:
         """Pick the newest version within the allowed range."""
-        for version in self._get_versions(package):
-            if version in version_range:
-                return version
-        return None
+        return next(
+            (v for v in self._get_versions(package) if v in version_range), None
+        )
 
     def has_satisfying_version(
         self, package: str, version_range: RangeProtocol[Version]
     ) -> bool:
         """Report whether any available version falls in the range."""
-        return any(v in version_range for v in self._get_versions(package))
+        return self.choose_version(package, version_range) is not None
 
     def get_dependencies(
         self, package: str, version: Version
@@ -63,9 +62,6 @@ class PackagingProvider:
         }
 
     _CONFLICT_THRESHOLD = 5
-
-    def begin_decision_scan(self) -> None:
-        """No-op: nothing this in-memory provider answers arrives async."""
 
     def prioritize(
         self,
@@ -88,34 +84,18 @@ class PackagingProvider:
         matching = sum(1 for v in versions if v in version_range)
         return (not promoted, matching)
 
-    def is_ready(self, package: str) -> bool:
-        """All packages are immediately decidable for this in-memory provider."""
-        del package
-        return True
-
-    def receive_partial_solution_hint(
-        self,
-        positive_ranges: Mapping[str, RangeProtocol[Version]],
-        decisions: Mapping[str, Version],
-    ) -> None:
-        """No-op: in-memory provider does not use partial solution state."""
-
-    def consume_pending_clauses(self) -> list[Incompatibility[str, Version]]:
-        """No queued clauses for this in-memory provider."""
-        return []
-
-    def consume_force_backtrack_targets(self) -> list[str]:
-        """No force-backtrack signal from this in-memory provider."""
-        return []
-
     def widen_decision(self, package: str, version: Version) -> VersionRange | None:
         """No widening: dependency clauses keep the exact decided version."""
         del package, version
         return None
 
-    def narrow_for_display(
-        self, package: str, constraint: RangeProtocol[Version]
-    ) -> RangeProtocol[Version]:
-        """Identity: constraints render as stored."""
-        del package
-        return constraint
+
+class PrereleaseProvider(PackagingProvider):
+    """Use PEP 440 prerelease selection across the available versions."""
+
+    @override
+    def choose_version(
+        self, package: str, version_range: RangeProtocol[Version]
+    ) -> Version | None:
+        allowed = require_version_range(package, version_range)
+        return next(iter(allowed.filter(self._get_versions(package))), None)

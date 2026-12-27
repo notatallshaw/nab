@@ -23,7 +23,7 @@ from ..lock_artifacts import make_sdist_artifact, make_wheel_artifact
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover - 3.10 fallback
-    import tomli as tomllib  # type: ignore[no-redef]
+    import tomli as tomllib
 
 from packaging.pylock import PackageWheel, Pylock
 from packaging.utils import is_normalized_name
@@ -38,6 +38,7 @@ from nab_project.lockfile.model import (
     WheelArtifact,
 )
 from nab_project.lockfile.pylock import build_pylock, write_lock
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 
@@ -484,7 +485,10 @@ class TestQuoteUniversalPerTargetPackages:
         ) * len(names)
         for target, version, digest in cases:
             selected = list(
-                lock.select(environment=target.marker_env, tags=target.tags.ordered)
+                lock.select(
+                    environment=marker_environment(target.marker_env),
+                    tags=target.tags.ordered,
+                )
             )
             assert {pkg.name for pkg, _ in selected} == set(names)
             for package, artifact in selected:
