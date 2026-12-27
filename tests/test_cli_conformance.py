@@ -9,14 +9,15 @@ from __future__ import annotations
 import importlib
 import inspect
 from pathlib import Path
-from typing import Any, get_args, get_type_hints
+from types import FunctionType
+from typing import get_args, get_type_hints
 
 import pytest
 
 from nab._cli import spec as cli_spec
 from nab._cli.definition.model import COMMANDS, UNSET, Kind, Opt, Scope, VType
 from nab._cli.definition.options import ALL
-from nab._cli.parse import UsageError, parse
+from nab._cli.parse import Argument, Spec, UsageError, parse
 from nab.cli import run
 from nab.config.ladder import build_cli_layer
 from nab.config.values import targets
@@ -30,11 +31,21 @@ _NAMES = [name for name, _module, _function in COMMANDS]
 _ROOT_ROWS = [row for row in ALL if row.is_global]
 
 
-def _command_function(command: str) -> Any:
+def test_generated_table_types_match_the_parser() -> None:
+    hints = get_type_hints(cli_spec)
+
+    assert hints["ROOT"] == tuple[Spec, ...]
+    assert hints["COMMANDS"] == dict[str, tuple[Spec, ...]]
+
+
+def _command_function(command: str) -> FunctionType:
     """The function ``command`` dispatches to, found the way the CLI finds it."""
     for name, module, function in COMMANDS:
         if name == command:
-            return getattr(importlib.import_module(module), function)
+            target = getattr(importlib.import_module(module), function)
+            assert inspect.isfunction(target)
+            return target
+
     raise AssertionError(command)
 
 
@@ -128,7 +139,7 @@ class TestRootRowsAgainstTheirReader:
     """
 
     @staticmethod
-    def _options(*written: str) -> dict[str, object]:
+    def _options(*written: str) -> dict[str, Argument]:
         """The root options a line carries, read through the shipped tables."""
         argv = (*written, "cache", "dir")
         return parse(argv, cli_spec.ROOT, cli_spec.COMMANDS, "nab").options
@@ -253,7 +264,7 @@ def _tokens(row: Opt) -> tuple[str, ...]:
     return (row.sample,)
 
 
-def _walked(row: Opt, argument: str) -> object:
+def _walked(row: Opt, argument: str) -> Argument:
     """What the walk stores for ``row`` when its flag is given ``argument``."""
     assert row.cli_flag is not None
     if row.kind is Kind.FLAG:
