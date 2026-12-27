@@ -20,7 +20,8 @@ from hypothesis import strategies as st
 
 from nab_resolver.ranges import NEGATIVE_INFINITY, POSITIVE_INFINITY, Range
 
-from .graph_oracles import Graph, solve_and_verify
+from ..solver_fixtures import Graph
+from .graph_oracles import solve_and_verify
 from .strategies import PROPERTY_SETTINGS, small_exhaustive_graphs
 
 pytestmark = pytest.mark.property

@@ -110,11 +110,11 @@ class RangeProtocol(Protocol[_ContravariantVersion]):
         """Test version membership."""
         ...
 
-    def __and__(self, other: object) -> Self:
+    def __and__(self, other: Self) -> Self:
         """Intersect two ranges."""
         ...
 
-    def __or__(self, other: object) -> Self:
+    def __or__(self, other: Self) -> Self:
         """Union two ranges."""
         ...
 
@@ -122,7 +122,7 @@ class RangeProtocol(Protocol[_ContravariantVersion]):
         """Complement the range."""
         ...
 
-    def __sub__(self, other: object) -> Self:
+    def __sub__(self, other: Self) -> Self:
         """Set difference: versions in self but not in other."""
         ...
 

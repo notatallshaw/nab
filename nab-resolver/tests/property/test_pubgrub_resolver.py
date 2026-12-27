@@ -28,8 +28,7 @@ from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.ranges import Range
 from nab_resolver.resolver import Resolver, ResolverObserver
 
-from ..solver_fixtures import is_proven_conflict
-from .graph_oracles import Graph
+from ..solver_fixtures import Graph, is_proven_conflict
 from .providers import (
     FuzzProvider,
     OldestFirstProvider,
@@ -44,12 +43,12 @@ from .strategies import (
     PROPERTY_SETTINGS,
     deep_chain_graphs,
     dependency_graphs,
-    dependency_ranges,
     empty_dep_graphs,
     graph_and_constraints,
     guaranteed_solvable_graphs,
     mutual_back_edge_graphs,
     mutual_dep_exhaustive_graphs,
+    non_empty_ranges,
     pinning_cascade_graphs,
     single_version_conflict_graphs,
     small_exhaustive_graphs,
@@ -483,7 +482,7 @@ class TestAgreesWithBruteForce:
     )
     @BRUTE_FORCE_SETTINGS
     def test_agrees_with_brute_force_under_constraints(
-        self, case: tuple[dict, dict]
+        self, case: tuple[Graph, dict[str, Range[int]]]
     ) -> None:
         """Resolver agrees with constrained brute force for small graphs.
 
@@ -739,4 +738,4 @@ class TestConstraintsRespected:
                 st.sampled_from(packages), max_size=min(3, len(packages)), unique=True
             )
         )
-        return {pkg: data.draw(dependency_ranges()) for pkg in constrained}
+        return {pkg: data.draw(non_empty_ranges()) for pkg in constrained}

@@ -3,42 +3,34 @@
 from collections.abc import Mapping
 from math import prod
 
+from nab_resolver._compat import override
 from nab_resolver.ranges import Range
-from nab_resolver.resolver import BaseProvider
 from nab_resolver.testing import ProviderScenario, check_provider
 from nab_resolver.types import RangeProtocol
 
-Graph = dict[str, dict[int, dict[str, Range[int]]]]
+from .solver_fixtures import DictProvider, Graph
 
 
-class FixtureProvider(BaseProvider[str, int]):
+class FixtureProvider(DictProvider):
     """Adapt a finite fixture with ordinary newest-first candidate ordering."""
 
     def __init__(self, graph: Graph) -> None:
+        super().__init__(graph)
         self.graph = graph
 
-    def choose_version(
-        self, package: str, version_range: RangeProtocol[int]
-    ) -> int | None:
-        return next(
-            (
-                version
-                for version in sorted(self.graph.get(package, {}), reverse=True)
-                if version in version_range
-            ),
-            None,
-        )
-
+    @override
     def has_satisfying_version(
         self, package: str, version_range: RangeProtocol[int]
     ) -> bool:
         return self.choose_version(package, version_range) is not None
 
+    @override
     def get_dependencies(
         self, package: str, version: int
     ) -> Mapping[str, RangeProtocol[int]]:
         return self.graph[package][version]
 
+    @override
     def prioritize(
         self,
         package: str,
@@ -47,9 +39,6 @@ class FixtureProvider(BaseProvider[str, int]):
         culprit_counts: Mapping[str, int] | None = None,
     ) -> int:
         return len(self.graph.get(package, {}))
-
-    def widen_decision(self, package: str, version: int) -> RangeProtocol[int] | None:
-        return None
 
 
 def check_fixture(
