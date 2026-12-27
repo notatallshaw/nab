@@ -5,7 +5,7 @@ its wheel tags are synthesized rather than read off the host.  These
 exercise the paths that only a declared target reaches: the wheel-tag
 filter, cross-target preferences, the resolution strategy, and the
 per-target Requires-Python patch level.
-``nab-project/tests/test_resolve_targets.py`` drives the same provider
+``nab-project/tests/resolution/test_resolve_targets.py`` drives the same provider
 through a matrix.
 """
 
@@ -15,7 +15,8 @@ import random
 import threading
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 from packaging.ranges import VersionRange
@@ -24,7 +25,7 @@ from packaging.version import Version
 
 from nab_provider._provider.listings import filtering as listing_mod
 from nab_provider._provider.listings.prefetch import parse_prefetched_metadata
-from nab_provider.index.files import SdistFile, WheelFile
+from nab_provider.index.files import DistFile, WheelFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.provider import (
     BuildPolicy,
@@ -487,7 +488,7 @@ class TestStrategyChoiceVersion:
 
 
 def _index_with_files(
-    files: Sequence[WheelFile | SdistFile], *, package: str = "pkg"
+    files: Sequence[DistFile], *, package: str = "pkg"
 ) -> FakeFetchPort:
     """Fetch port whose listing is exactly ``files``."""
     return make_coordinator(files, package=package)
@@ -563,7 +564,7 @@ class TestWheelTagFiltering:
 
     def test_version_kept_via_sdist_under_allow(self) -> None:
         """Under ALLOW, a version with only an sdist survives the filter."""
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             make_wheel("2.0", tag="cp311-cp311-win_amd64"),
             make_sdist("2.0"),
         ]
@@ -619,7 +620,7 @@ class TestWheelTagFiltering:
 
     def test_sdist_only_under_no_dist_policy_drops_version(self) -> None:
         """``WHEEL_ONLY`` plus no compatible wheel removes the version."""
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             make_wheel("2.0", tag="cp311-cp311-win_amd64"),
             make_sdist("2.0"),
         ]
@@ -641,7 +642,7 @@ class TestWheelTagFiltering:
         PEP 643 static sdist is read without a backend, so look-ahead,
         not this filter, rejects the dynamic-no-fallback case.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             make_wheel("2.0", tag="cp311-cp311-win_amd64"),
             make_sdist("2.0"),
         ]
@@ -664,7 +665,7 @@ class TestWheelTagFiltering:
         The unit tests above call ``filter_distributions`` directly, so this
         one pins the path production takes.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             make_wheel("2.0", tag="cp311-cp311-win_amd64"),
         ]
         provider = Provider(
@@ -777,7 +778,7 @@ class TestEqualVersionCanonicalization:
     """One release pins under one version string, whatever the target's tags drop."""
 
     @staticmethod
-    def _files() -> list[WheelFile | SdistFile]:
+    def _files() -> list[DistFile]:
         """A release whose wheel says ``1.0`` and whose sdist says ``1.0.0``."""
         return [
             make_wheel("1.0", tag="cp311-cp311-manylinux_2_17_x86_64"),
@@ -830,10 +831,10 @@ class TestEqualVersionCanonicalization:
 
 
 class TestListingFilterSharedAcrossPythons:
-    """A matrix shares the parse and dist-policy pass, not the Python drops."""
+    """Share listing preparation while applying each target's Python requirements."""
 
     @staticmethod
-    def _files() -> list[WheelFile | SdistFile]:
+    def _files() -> list[DistFile]:
         """Three releases: 1.0 for both Pythons, 2.0 from 3.12 up, 3.0 below it."""
         return [
             _make_wheel("1.0"),
@@ -845,7 +846,7 @@ class TestListingFilterSharedAcrossPythons:
         self,
         cache: ListingFilterCache,
         *,
-        files: Sequence[WheelFile | SdistFile] | None = None,
+        files: Sequence[DistFile] | None = None,
         uploaded_prior_to: datetime | None = None,
         dist_policy: DistPolicy = DistPolicy.WHEEL_OR_SDIST,
         package_overrides: Sequence[PackageOverride] = (),
@@ -869,41 +870,21 @@ class TestListingFilterSharedAcrossPythons:
 
         return for_python("3.11"), for_python("3.12")
 
-    def _parse_passes(
-        self, monkeypatch: pytest.MonkeyPatch, cache: ListingFilterCache
-    ) -> int:
-        """Count the parse-and-policy passes both Pythons run over ``cache``."""
-        passes = 0
-        real = listing_mod._prepare_listing
+    @pytest.mark.parametrize(("shared", "passes"), [(False, 2), (True, 1)])
+    def test_listing_reuse_across_pythons(self, *, shared: bool, passes: int) -> None:
+        """Both cache modes must keep the releases each Python admits."""
+        cache = ListingFilterCache(2) if shared else ListingFilterCache()
+        py311, py312 = self._providers(cache)
 
-        def counting(*args: Any, **kwargs: Any) -> Any:
-            nonlocal passes
-            passes += 1
-            return real(*args, **kwargs)
+        with patch.object(
+            listing_mod, "_prepare_listing", wraps=listing_mod._prepare_listing
+        ) as prepare:
+            first = py311.fetch_versions("pkg")
+            second = py312.fetch_versions("pkg")
 
-        monkeypatch.setattr(listing_mod, "_prepare_listing", counting)
-        for provider in self._providers(cache):
-            provider.fetch_versions("pkg")
-        return passes
-
-    def test_the_matrix_walks_the_listing_once(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """One parse and policy pass answers both Pythons."""
-        assert self._parse_passes(monkeypatch, ListingFilterCache(2)) == 1
-
-    def test_without_sharing_each_python_walks_the_listing(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A one-Python cache keeps the drops in the pass, so it runs per Python."""
-        assert self._parse_passes(monkeypatch, ListingFilterCache()) == 2
-
-    def test_each_python_keeps_the_releases_it_admits(self) -> None:
-        """The shared pass carries no Requires-Python verdict between Pythons."""
-        py311, py312 = self._providers(ListingFilterCache(2))
-
-        assert [str(v) for v, _ in py311.fetch_versions("pkg")] == ["3.0", "1.0"]
-        assert [str(v) for v, _ in py312.fetch_versions("pkg")] == ["2.0", "1.0"]
+        assert prepare.call_count == passes
+        assert [str(version) for version, _ in first] == ["3.0", "1.0"]
+        assert [str(version) for version, _ in second] == ["2.0", "1.0"]
 
     def test_sharing_does_not_change_what_a_python_sees(self) -> None:
         """Same answers and same counters as a resolve that shares nothing."""
@@ -921,7 +902,7 @@ class TestListingFilterSharedAcrossPythons:
         Pythons count it.  The cutoff runs per Python, and only 3.11
         reaches it, since 3.12 has already lost 3.0 to Requires-Python.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             _make_wheel("1.0", upload_time="2026-01-01T00:00:00Z"),
             _make_wheel(
                 "2.0", requires_python=">=3.12", upload_time="2026-01-01T00:00:00Z"
@@ -958,62 +939,43 @@ class TestListingFilterSharedAcrossPythons:
         assert py311.stats.excluded_by_dist_policy == 1
         assert py312.stats.excluded_by_dist_policy == 1
 
-    @staticmethod
-    def _dated_files() -> list[WheelFile | SdistFile]:
-        """Three releases both Pythons admit, the newest of them after the cutoff."""
-        return [
+    @pytest.mark.parametrize("shared", [False, True], ids=["independent", "shared"])
+    @pytest.mark.parametrize(
+        "unreachable", [False, True], ids=["all", "excluded-by-python"]
+    )
+    def test_cutoff_reuse_across_pythons(
+        self, monkeypatch: pytest.MonkeyPatch, *, shared: bool, unreachable: bool
+    ) -> None:
+        """Only files admitted by at least one Python need a cutoff check."""
+        files: list[DistFile] = [
             _make_wheel("1.0", upload_time="2026-01-01T00:00:00Z"),
             _make_wheel("2.0", upload_time="2026-02-01T00:00:00Z"),
             _make_wheel("3.0", upload_time="2026-06-01T00:00:00Z"),
         ]
+        if unreachable:
+            files.append(
+                _make_wheel(
+                    "4.0", requires_python=">=3.99", upload_time="2026-01-01T00:00:00Z"
+                )
+            )
 
-    def _cutoff_verdicts(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        cache: ListingFilterCache,
-        files: Sequence[WheelFile | SdistFile] | None = None,
-    ) -> int:
-        """Count the upload-time verdicts both Pythons take over ``cache``."""
-        verdicts = 0
-        real = listing_mod.upload_time_cause
+        cutoff = datetime(2026, 3, 1, tzinfo=timezone.utc)
+        cache = ListingFilterCache(2) if shared else ListingFilterCache()
+        providers = self._providers(cache, files=files, uploaded_prior_to=cutoff)
+        checked: list[str] = []
+        check_time = listing_mod.upload_time_cause
 
-        def counting(*args: Any, **kwargs: Any) -> Any:
-            nonlocal verdicts
-            verdicts += 1
-            return real(*args, **kwargs)
+        def record(dist: DistFile, cutoff: datetime | None) -> listing_mod.Cause | None:
+            checked.append(dist.version)
+            return check_time(dist, cutoff)
 
-        monkeypatch.setattr(listing_mod, "upload_time_cause", counting)
-        for provider in self._providers(
-            cache,
-            files=self._dated_files() if files is None else files,
-            uploaded_prior_to=datetime(2026, 3, 1, tzinfo=timezone.utc),
-        ):
-            provider.fetch_versions("pkg")
-        return verdicts
+        monkeypatch.setattr(listing_mod, "upload_time_cause", record)
+        for provider in providers:
+            versions = provider.fetch_versions("pkg")
+            assert [str(version) for version, _ in versions] == ["2.0", "1.0"]
 
-    def test_the_matrix_takes_each_cutoff_verdict_once(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """One verdict per file answers both Pythons: the stamp is parsed once."""
-        assert self._cutoff_verdicts(monkeypatch, ListingFilterCache(2)) == 3
-
-    def test_without_sharing_each_python_takes_the_cutoff_verdicts(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A one-Python cache keeps the cutoff in the pass, so it runs per Python."""
-        assert self._cutoff_verdicts(monkeypatch, ListingFilterCache()) == 6
-
-    def test_the_matrix_leaves_a_file_no_python_admits_undated(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """4.0 needs 3.99, so neither Python reaches the cutoff over it."""
-        files: list[WheelFile | SdistFile] = [
-            *self._dated_files(),
-            _make_wheel(
-                "4.0", requires_python=">=3.99", upload_time="2026-01-01T00:00:00Z"
-            ),
-        ]
-        assert self._cutoff_verdicts(monkeypatch, ListingFilterCache(2), files) == 3
+        expected = ["1.0", "2.0", "3.0"]
+        assert sorted(checked) == sorted(expected if shared else expected * 2)
 
     def test_the_shared_verdict_keeps_the_cutoff_behind_requires_python(self) -> None:
         """A naive stamp refuses only the Python that admits the file carrying it.
@@ -1021,7 +983,7 @@ class TestListingFilterSharedAcrossPythons:
         2.0 needs 3.12, so 3.11 drops it before the cutoff is consulted
         and resolves; 3.12 admits it, dates it, and refuses.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             _make_wheel("1.0", upload_time="2026-01-01T00:00:00Z"),
             _make_wheel(
                 "2.0", requires_python=">=3.12", upload_time="2026-01-01T00:00:00"
@@ -1048,7 +1010,7 @@ class TestListingFilterSharedAcrossPythons:
         stamp goes; 3.0 falls outside it and stays under the global
         cutoff.  Both Pythons see the same thing.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             _make_wheel("1.0", upload_time="2026-01-01T00:00:00Z"),
             _make_wheel("2.0", upload_time="2026-02-01T00:00:00Z"),
             _make_wheel("3.0", upload_time="2026-02-15T00:00:00Z"),
@@ -1085,7 +1047,7 @@ class TestListingFilterSharedAcrossPythons:
         asks its cutoff.  Nothing asks, since 2.0 needs 3.99, and the
         index override still dates 3.0 out ahead of the global cutoff.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             _make_wheel("1.0", upload_time="2026-01-01T00:00:00Z"),
             _make_wheel(
                 "2.0", requires_python=">=3.99", upload_time="2026-01-01T00:00:00Z"
@@ -1141,7 +1103,7 @@ class TestListingWalkCounters:
 
     @staticmethod
     def _provider(
-        files: Sequence[WheelFile | SdistFile],
+        files: Sequence[DistFile],
         *,
         shared: bool = False,
         uploaded_prior_to: datetime | None = None,
@@ -1172,7 +1134,7 @@ class TestListingWalkCounters:
         2.0 loses to Requires-Python and 3.0.oops never parses; the walk
         counts both as wheels.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             _make_wheel("1.0"),
             _make_wheel("2.0", requires_python=">=3.12"),
             _make_wheel("3.0.oops"),
@@ -1197,7 +1159,7 @@ class TestListingWalkCounters:
         classifies a file before it reaches that check, so the tally
         covers the first three files and not 4.0.
         """
-        files: list[WheelFile | SdistFile] = [
+        files: list[DistFile] = [
             _make_wheel("1.0", upload_time="2026-01-01T00:00:00Z"),
             make_sdist("2.0"),
             _make_wheel("3.0", upload_time="2026-01-01T00:00:00"),
@@ -1681,7 +1643,7 @@ _LINUX_WHEEL_EXTRA_METADATA = (
 
 
 def _both_installable(
-    files: Sequence[WheelFile | SdistFile],
+    files: Sequence[DistFile],
     *,
     linux_metadata: str = _LINUX_WHEEL_METADATA,
 ) -> tuple[Provider, FakeFetchPort]:
