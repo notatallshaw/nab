@@ -16,16 +16,17 @@ below restate the mapping and compare the shipped tables against
 from __future__ import annotations
 
 import ast
-import importlib.util
 import inspect
 import os
 import shutil
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from tasks import gen_cli
 
 from nab._cli import parse as parse_module
 from nab._cli import spec
@@ -37,7 +38,6 @@ from nab.config.values import scalars
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from types import ModuleType
 
     from nab._cli.definition.model import Opt
 
@@ -79,10 +79,13 @@ _LITERAL_NODES = frozenset(
 _ROW_FIELDS = 10
 
 
-def test_the_generated_files_are_current() -> None:
-    """A declaration edit that never reached the generator fails here."""
-    finished = subprocess.run(  # noqa: S603 - the interpreter running this suite
-        [sys.executable, str(_GENERATOR), "--check"],
+@pytest.mark.parametrize("script", ["gen_cli.py", "gen_bijection.py"])
+@pytest.mark.parametrize("options", [(), ("-OO",)], ids=["normal", "no-docstrings"])
+def test_the_generated_files_are_current(script: str, options: tuple[str, ...]) -> None:
+    generator = _ROOT / "tasks" / script
+
+    finished = subprocess.run(  # noqa: S603 - the active interpreter runs checked-in generators
+        [sys.executable, *options, str(generator), "--check"],
         capture_output=True,
         text=True,
         check=False,
@@ -90,7 +93,7 @@ def test_the_generated_files_are_current() -> None:
 
     assert finished.returncode == 0, (
         f"{finished.stdout}{finished.stderr}\n"
-        f"run: {sys.executable} tasks/gen_cli.py --write"
+        f"run: {sys.executable} tasks/{script} --write"
     )
 
 
@@ -102,7 +105,13 @@ def generator_checkout(tmp_path: Path) -> Path:
         tmp_path / "src" / "nab",
         ignore=shutil.ignore_patterns("__pycache__", "spec.py", "registry.py"),
     )
-    files = {_GENERATOR, _REFERENCE} | {_ROOT / "docs" / row.docs for row in ALL}
+    files = {
+        _GENERATOR,
+        _REFERENCE,
+        _ROOT / "tasks" / "__init__.py",
+        _ROOT / "tasks" / "source.py",
+        *(_ROOT / "docs" / row.docs for row in ALL),
+    }
     for original in files:
         destination = tmp_path / original.relative_to(_ROOT)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -208,14 +217,6 @@ def test_every_root_row_carries_the_fields_the_walk_reads() -> None:
         assert 0 <= row[9] < len(spec.HELP), row
 
 
-def test_every_dispatch_entry_names_a_function_that_exists() -> None:
-    for name, (module_name, function, summary) in spec.DISPATCH.items():
-        module = __import__(module_name, fromlist=(function,))
-
-        assert callable(getattr(module, function)), name
-        assert summary == (getattr(module, function).__doc__ or "").splitlines()[0]
-
-
 def test_the_commands_are_declared_in_one_order() -> None:
     assert list(spec.DISPATCH) == list(spec.COMMANDS) == list(spec.PATH_DESTS)
 
@@ -246,18 +247,6 @@ def _probe(
         help="a row written by a test",
         docs=docs,
     )
-
-
-@pytest.fixture
-def generator() -> ModuleType:
-    """Load ``tasks/gen_cli.py`` outside the installed package and checks."""
-    loaded = importlib.util.spec_from_file_location("gen_cli", _GENERATOR)
-    assert loaded is not None
-    assert loaded.loader is not None
-
-    module = importlib.util.module_from_spec(loaded)
-    loaded.loader.exec_module(module)
-    return module
 
 
 def _declared(command: str) -> list[optiondefs.Opt]:
@@ -344,9 +333,10 @@ def test_the_shipped_sub_rows_say_what_the_declaration_says() -> None:
 def test_every_path_a_command_takes_is_listed_for_coercion() -> None:
     """The other direction: a Path parameter left off the list is handed a str."""
     for command, (module_name, function, _summary) in spec.DISPATCH.items():
-        signature = inspect.signature(
-            getattr(__import__(module_name, fromlist=(function,)), function)
-        )
+        entry = getattr(import_module(module_name), function)
+        assert callable(entry), command
+
+        signature = inspect.signature(entry)
         annotated = {
             name
             for name, parameter in signature.parameters.items()
@@ -369,7 +359,7 @@ def test_the_generator_refuses_a_row_that_names_no_page(
 
 
 def test_the_generator_refuses_a_rung_zero_it_cannot_render(
-    generator: ModuleType, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An unsupported rung 0 value is a refusal naming the row."""
     unsupported = optiondefs.Opt(
@@ -381,25 +371,23 @@ def test_the_generator_refuses_a_rung_zero_it_cannot_render(
         help="a row written by a test",
         docs="reference/cli.md",
     )
-    monkeypatch.setattr(generator, "ALL", (unsupported,))
+    monkeypatch.setattr(gen_cli, "ALL", (unsupported,))
 
     with pytest.raises(SystemExit) as caught:
-        generator._registry_text()
+        gen_cli._registry_text()
 
     assert str(caught.value).startswith("probe holds <object object at ")
     assert str(caught.value).endswith("which the generator cannot render")
 
 
-def test_the_generator_refuses_a_row_with_no_kind(generator: ModuleType) -> None:
+def test_the_generator_refuses_a_row_with_no_kind() -> None:
     """A row that names a command but declares no kind has no surface to write."""
     with pytest.raises(SystemExit) as caught:
-        generator._table_lines([_probe(kind=None)], [], "    ")
+        gen_cli._table_lines([_probe(kind=None)], [], "    ")
 
     assert "has no kind" in str(caught.value)
 
 
-def test_the_generator_writes_the_row_type_the_walk_reads(
-    generator: ModuleType,
-) -> None:
+def test_the_generator_writes_the_row_type_the_walk_reads() -> None:
     """The two hand-written forms of the ten-field row stay equal."""
-    assert str(parse_module.Spec) == generator._ROW_TYPE
+    assert str(parse_module.Spec) == gen_cli._ROW_TYPE

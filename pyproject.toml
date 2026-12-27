@@ -67,7 +67,6 @@ exclude = [
     "tests/test_check_boundaries.py",
     "tests/test_check_engine_markersets.py",
     "tests/test_check_test_results.py",
-    "tests/test_cli_bijection.py",
     "tests/test_classifiers.py",
     "tests/test_cli_docs.py",
     "tests/test_cli_generated.py",
