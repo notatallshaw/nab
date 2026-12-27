@@ -34,7 +34,7 @@ from nab_provider.errors import (
 from nab_provider.index.files import WheelFile
 from nab_provider.provider import Provider
 from nab_provider.targets.model import ResolveTarget
-from nab_provider.testing import make_coordinator, make_wheel
+from nab_provider.testing import make_coordinator, make_metadata, make_wheel
 from nab_resolver.resolver import Resolver
 from nab_resolver.types import Incompatibility
 
@@ -218,40 +218,41 @@ class TestConstraintProbeContainsHardError:
 
 
 class TestConstraintProbeDropsItsRejections:
-    def test_decision_rejection_before_a_hard_error_is_dropped(self) -> None:
-        """A candidate rejected before the error leaves no clause behind.
-
-        ``foo==3.0`` needs ``bar<2`` against a decided ``bar==2.0``, so the
-        scan queues a decision block and moves on to ``foo==2.0``, whose
-        sidecar fails its hash.  The error skips the flush that would have
-        emptied the queue, so the probe has to drop it.
-        """
-        listings = {
-            "foo": [
-                make_wheel("3.0", package="foo"),
-                make_wheel("2.0", package="foo"),
-            ],
-            "bar": [make_wheel("2.0", package="bar")],
-        }
-        metadata = {
-            "3.0": (
-                "Metadata-Version: 2.1\nName: foo\nVersion: 3.0\n"
-                "Requires-Dist: bar<2\n\n"
-            )
-        }
-
-        coordinator = make_coordinator(listings=listings, metadata_by_version=metadata)
-        coordinator.index.store_metadata_error(
-            "foo", "2.0", MetadataHashMismatchError("metadata sha256 mismatch")
+    @pytest.mark.parametrize(
+        "error",
+        [
+            MetadataHashMismatchError("metadata sha256 mismatch"),
+            HttpError("HTTP 503"),
+        ],
+    )
+    def test_failed_probe_drops_only_its_own_rejections(
+        self, error: MetadataHashMismatchError | HttpError
+    ) -> None:
+        """The second scan fails after rejecting the same release as the first."""
+        coordinator = make_coordinator(
+            [make_wheel("3.0"), make_wheel("2.0")],
+            package="foo",
+            metadata_by_version={"3.0": make_metadata("foo", "3.0", "bar<2")},
         )
-
-        root_reqs = {"foo": VersionRange.full(admit_arbitrary=False)}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
+        coordinator.index.store_metadata_error("foo", "2.0", error)
+        provider = Provider(
+            coordinator,
+            target=_PY312,
+            root_requirements={"foo": VersionRange.full(admit_arbitrary=False)},
+        )
         provider.receive_partial_solution_hint({}, {"bar": V("2.0")})
 
-        assert provider.has_satisfying_version("foo", VersionRange.full()) is False
+        assert provider.choose_version("foo", VersionRange.singleton(V("3.0"))) is None
+        (original,) = provider.pending_clauses
 
-        assert _leftover_clauses(provider) == []
+        if isinstance(error, MetadataHashMismatchError):
+            assert not provider.has_satisfying_version("foo", VersionRange.full())
+        else:
+            with pytest.raises(HttpError, match="HTTP 503"):
+                provider.has_satisfying_version("foo", VersionRange.full())
+
+        (remaining,) = _leftover_clauses(provider)
+        assert remaining is original
 
     def test_root_and_metadata_rejections_before_a_hard_error_are_dropped(self) -> None:
         """The permanent-rejection tables are dropped as well.

@@ -1030,12 +1030,7 @@ class TestDecisionLookAhead:
 
 
 class TestLookAheadAbort:
-    """Look-ahead abort path: when the scan rejects ``_LOOKAHEAD_ABORT_THRESHOLD``
-    candidates all blamed on the same ``(blocker_pkg, blocker_version)``, the
-    scan returns the first candidate without emitting any clauses so the
-    resolver can decide it tentatively and learn the real dep-range clause
-    via ``get_dependencies``.
-    """
+    """Repeated conflicts can send the resolver back to the blocking decision."""
 
     def _provider(self, root_reqs: dict[str, VersionRange] | None = None) -> Provider:
         coordinator = make_coordinator([], package="foo")
@@ -1126,12 +1121,17 @@ class TestLookAheadAbort:
         assert provider.pending_blocks[("other", "baz", V("2.0"))] == [V("0.8")]
 
     @staticmethod
-    def _blocked_candidates(count: int) -> Provider:
-        """Every release requires a version incompatible with the decision on bar."""
-        versions = [str(i) for i in range(count, 0, -1)]
+    def _blocked_candidates(count: int, *, usable_tail: bool = False) -> Provider:
+        """Make the newest releases conflict with the decision on bar."""
+        metadata = {
+            str(i): make_metadata("foo", str(i), "bar<2") for i in range(count, 0, -1)
+        }
+        if usable_tail:
+            metadata["0"] = make_metadata("foo", "0", "bar>=3")
+
         coordinator = make_coordinator(
-            [make_wheel(version) for version in versions],
-            metadata_by_version={v: make_metadata("foo", v, "bar<2") for v in versions},
+            [make_wheel(version) for version in metadata],
+            metadata_by_version=metadata,
             package="foo",
         )
         provider = Provider(
@@ -1165,6 +1165,56 @@ class TestLookAheadAbort:
         assert provider.consume_pending_clauses() == []
         assert provider.consume_force_backtrack_targets() == ["bar"]
         assert provider.consume_force_backtrack_targets() == []
+
+    def test_probe_keeps_the_backtrack_from_a_previous_choice(self) -> None:
+        count = LOOKAHEAD_ABORT_THRESHOLD + 1
+        provider = self._blocked_candidates(count)
+        assert provider.choose_version("foo", VersionRange.full()) == V(str(count))
+        rejected = provider.stats.look_ahead_rejections
+
+        # The first candidate is tentative. The probe must check the entire list.
+        assert not provider.has_satisfying_version("foo", VersionRange.full())
+
+        assert provider.stats.look_ahead_rejections - rejected == count
+        assert provider.consume_pending_clauses() == []
+        assert provider.consume_force_backtrack_targets() == ["bar"]
+        assert provider.force_backtrack_count("bar") == 1
+
+    def test_probe_keeps_only_the_clauses_from_a_previous_choice(self) -> None:
+        provider = self._blocked_candidates(LOOKAHEAD_ABORT_THRESHOLD - 1)
+        assert provider.choose_version("foo", VersionRange.full()) is None
+        (original,) = provider.pending_clauses
+
+        assert not provider.has_satisfying_version(
+            "foo", VersionRange.singleton(V("1"))
+        )
+
+        (queued,) = provider.consume_pending_clauses()
+        assert queued is original
+        assert provider.consume_force_backtrack_targets() == []
+
+    def test_probe_finds_a_usable_release_after_the_abort_threshold(self) -> None:
+        provider = self._blocked_candidates(LOOKAHEAD_ABORT_THRESHOLD, usable_tail=True)
+
+        assert provider.has_satisfying_version("foo", VersionRange.full())
+
+        assert provider.stats.look_ahead_rejections == LOOKAHEAD_ABORT_THRESHOLD
+        assert provider.consume_pending_clauses() == []
+        assert provider.consume_force_backtrack_targets() == []
+
+        # A real choice can still ask the solver to revisit the blocker.
+        assert provider.choose_version("foo", VersionRange.full()) == V(
+            str(LOOKAHEAD_ABORT_THRESHOLD)
+        )
+        assert provider.consume_force_backtrack_targets() == ["bar"]
+
+    def test_probe_checks_decisions_past_the_rejection_cap(self) -> None:
+        count = Provider._BROAD_LA_REJECT_CAP + 1
+        provider = self._blocked_candidates(count)
+
+        assert not provider.has_satisfying_version("foo", VersionRange.full())
+
+        assert provider.stats.look_ahead_rejections == count
 
     def test_force_backtrack_refires_up_to_cap(self) -> None:
         count = LOOKAHEAD_ABORT_THRESHOLD + 1
@@ -1494,12 +1544,14 @@ class TestPrioritizeMatchingFromIndex:
         assert spec_b in per_pkg
 
     def test_matching_counts_one_entry_per_file(self) -> None:
-        """versions_cache holds a row per file, so a dual-artifact release counts twice."""
-        files = [make_wheel("2.0"), make_sdist("2.0"), make_wheel("1.0")]
+        """Count both the wheel and the source archive for one release."""
+        files = (make_wheel("2.0"), make_sdist("2.0"), make_wheel("1.0"))
         coordinator = make_coordinator(files, package="foo")
         provider = Provider(coordinator)
         version_range = SpecifierSet(">=2.0").to_range()
+
         result = provider.prioritize("foo", version_range, {})
+
         cached = provider.versions_cache["foo"]
         assert result[1] == sum(1 for v, _ in cached if v in version_range)
         assert result[1] == 2

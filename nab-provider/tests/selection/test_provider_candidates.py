@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from typing import ClassVar, SupportsIndex, overload
 from unittest.mock import patch
 
@@ -42,20 +42,21 @@ class _CountingVersion(Version):
         super().__init__(version)
         self.comparisons = 0
 
-    def _compare(self, other: object, compare: Callable[[Version], bool]) -> bool:
+    @override
+    def __lt__(self, other: object) -> bool:
         if not isinstance(other, Version):
             return NotImplemented
 
         self.comparisons += 1
-        return compare(other)
-
-    @override
-    def __lt__(self, other: object) -> bool:
-        return self._compare(other, super().__lt__)
+        return super().__lt__(other)
 
     @override
     def __le__(self, other: object) -> bool:
-        return self._compare(other, super().__le__)
+        if not isinstance(other, Version):
+            return NotImplemented
+
+        self.comparisons += 1
+        return super().__le__(other)
 
     @override
     def __eq__(self, other: object) -> bool:
@@ -69,11 +70,19 @@ class _CountingVersion(Version):
 
     @override
     def __gt__(self, other: object) -> bool:
-        return self._compare(other, super().__gt__)
+        if not isinstance(other, Version):
+            return NotImplemented
+
+        self.comparisons += 1
+        return super().__gt__(other)
 
     @override
     def __ge__(self, other: object) -> bool:
-        return self._compare(other, super().__ge__)
+        if not isinstance(other, Version):
+            return NotImplemented
+
+        self.comparisons += 1
+        return super().__ge__(other)
 
     # Defining ``__eq__`` would otherwise drop the inherited hash.
     __hash__ = Version.__hash__
@@ -113,12 +122,15 @@ class _CountingListing(list[Version]):
     def __getitem__(self, index: SupportsIndex, /) -> Version: ...
 
     @overload
-    def __getitem__(self, index: slice, /) -> list[Version]: ...
+    def __getitem__(self, index: slice[SupportsIndex | None], /) -> list[Version]: ...
 
     @override
-    def __getitem__(self, index: SupportsIndex | slice, /) -> Version | list[Version]:
-        self.reads += 1
-        return super().__getitem__(index)
+    def __getitem__(
+        self, index: SupportsIndex | slice[SupportsIndex | None], /
+    ) -> Version | list[Version]:
+        result = super().__getitem__(index)
+        self.reads += len(result) if isinstance(result, list) else 1
+        return result
 
     @override
     def __iter__(self) -> Iterator[Version]:
@@ -236,12 +248,8 @@ class TestHasSatisfyingVersion:
         provider = Provider(coordinator)
         assert not provider.has_satisfying_version("foo", VersionRange.full())
 
-    def test_restores_recorded_no_versions_reason(self) -> None:
-        """The probe reverts the no-versions reason its own scan records.
-
-        A miss over ``>=5.0`` would otherwise overwrite the stored reason for
-        ``foo``; the restore keeps the pre-probe value.
-        """
+    def test_probe_miss_keeps_the_previous_blocker(self) -> None:
+        """A range with no matches gives less information than the known blocker."""
         coordinator = make_coordinator([make_wheel("1.0")], package="foo")
         provider = Provider(coordinator)
         provider._no_versions_reasons["foo"] = _blocker_reason(
@@ -258,77 +266,6 @@ class TestHasSatisfyingVersion:
         assert short_reason(provider, "foo") == (
             "every version in range needs bar in ==2.0, but the resolve chose bar 1.0"
         )
-
-    def test_false_when_every_candidate_hits_the_abort_blocker(self) -> None:
-        """The look-ahead abort's optimistic pick is not a satisfying version.
-
-        Every candidate in range is rejected by one decided blocker, tripping
-        ``choose_version``'s monolithic-rejection abort, which returns the first
-        candidate for the resolver to decide and back-jump.  The probe must
-        report that no usable version exists.
-        """
-        versions = [f"{n}.0" for n in range(8, 0, -1)]
-        wheels = [make_wheel(v) for v in versions]
-        meta_template = "Metadata-Version: 2.1\nName: foo\nVersion: {ver}\nRequires-Dist: bar==9.0\n"
-        coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={v: meta_template.format(ver=v) for v in versions},
-            package="foo",
-        )
-        root_reqs = {"foo": VersionRange.full(admit_arbitrary=False)}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        provider.receive_partial_solution_hint({}, {"bar": V("5.0")})
-        # choose_version takes the abort shortcut and returns the first pick.
-        assert provider.choose_version("foo", VersionRange.full()) == V("8.0")
-
-        assert not provider.has_satisfying_version("foo", VersionRange.full())
-
-    def test_true_when_a_usable_version_sits_past_the_abort_threshold(self) -> None:
-        """Suppressing the abort still finds a usable version deep in the scan.
-
-        The newest eight candidates are rejected by the decided blocker and the
-        trigger is pinned to that count, so a fired abort would stop before the
-        ninth, usable one.  The probe keeps scanning and reports True.
-        """
-        usable, blocked = "1.0", [f"{n}.0" for n in range(9, 1, -1)]
-        wheels = [make_wheel(v) for v in [*blocked, usable]]
-        metadata = {
-            v: (
-                "Metadata-Version: 2.1\nName: foo\nVersion: "
-                f"{v}\nRequires-Dist: bar=={'5.0' if v == usable else '9.0'}\n"
-            )
-            for v in [*blocked, usable]
-        }
-        coordinator = make_coordinator(
-            wheels, metadata_by_version=metadata, package="foo"
-        )
-        root_reqs = {"foo": VersionRange.full(admit_arbitrary=False)}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        provider.receive_partial_solution_hint({}, {"bar": V("5.0")})
-        provider._LOOKAHEAD_ABORT_THRESHOLD = len(blocked)  # type: ignore[misc]
-        assert provider.has_satisfying_version("foo", VersionRange.full())
-
-    def test_false_when_conflicts_exceed_the_reject_cap(self) -> None:
-        """The reject-cap fallback is not a second route to a false positive.
-
-        Suppressing the abort lets the probe scan every candidate.  With more
-        than ``_BROAD_LA_REJECT_CAP`` (64) versions all rejected by one decided
-        blocker, decision-checking would otherwise flip off past the cap and let
-        a later candidate pass unchecked.  The probe must pin decision-checking
-        for the whole scan and report that no usable version exists.
-        """
-        versions = [f"{n}.0" for n in range(70, 0, -1)]
-        wheels = [make_wheel(v) for v in versions]
-        meta_template = "Metadata-Version: 2.1\nName: foo\nVersion: {ver}\nRequires-Dist: bar==9.0\n"
-        coordinator = make_coordinator(
-            wheels,
-            metadata_by_version={v: meta_template.format(ver=v) for v in versions},
-            package="foo",
-        )
-        root_reqs = {"foo": VersionRange.full(admit_arbitrary=False)}
-        provider = Provider(coordinator, target=_PY312, root_requirements=root_reqs)
-        provider.receive_partial_solution_hint({}, {"bar": V("5.0")})
-        assert not provider.has_satisfying_version("foo", VersionRange.full())
 
 
 class TestResolutionStrategy:
@@ -737,27 +674,13 @@ class TestDistsAtVersion:
 
 
 class TestPickDistForMetadata:
-    def test_prefers_wheel_with_metadata_when_sdist_first(self) -> None:
-        """A wheel-with-meta wins over an earlier sdist at the same version."""
-        sdist = make_sdist("1.0")
-        wheel = make_wheel("1.0")
-        versions = [(V("1.0"), sdist), (V("1.0"), wheel)]
+    @pytest.mark.parametrize("sidecar", [True, False])
+    def test_prefers_a_wheel_over_an_earlier_sdist(self, *, sidecar: bool) -> None:
+        """Even a wheel without a sidecar can supply metadata before a build."""
+        wheel = make_wheel(has_metadata=sidecar)
+        versions = ((V("1.0"), make_sdist("1.0")), (V("1.0"), wheel))
+
         assert pick_dist_for_metadata(versions, V("1.0"), None) is wheel
-
-    def test_prefers_any_wheel_over_sdist_when_no_pep658(self) -> None:
-        """Without PEP 658, a plain wheel still wins over an sdist.
-
-        Range-fetching ``METADATA`` from a wheel is cheaper than
-        building an sdist, so the picker only falls back to the sdist
-        when no wheel exists at the version.  This matters for
-        ``sdist-only`` with ``metadata-policy = "prefer-wheel"``: those
-        listings keep wheels purely so the resolver can read their
-        metadata, and ``pick_dist_for_metadata`` must honour that.
-        """
-        sdist = make_sdist("1.0")
-        wheel_no_meta = make_wheel("1.0", has_metadata=False)
-        versions = [(V("1.0"), sdist), (V("1.0"), wheel_no_meta)]
-        assert pick_dist_for_metadata(versions, V("1.0"), None) is wheel_no_meta
 
     def test_falls_back_to_sdist_when_no_wheel_at_version(self) -> None:
         """When no wheel exists at the version, the sdist is returned."""
@@ -777,7 +700,7 @@ class TestPickDistForMetadata:
         version = _CountingVersion(str(mid_version))
 
         assert pick_dist_for_metadata(listing, version, None) is mid_dist
-        assert version.comparisons < 20
+        assert 0 < version.comparisons < 20
 
     def test_prefers_the_wheel_the_tags_rank_most_specific(self) -> None:
         """The tags rank the siblings; listing order does not.
@@ -794,13 +717,13 @@ class TestPickDistForMetadata:
         assert pick_dist_for_metadata(versions, V("1.0"), tags) is full_abi
 
     def test_prefers_a_wheel_over_an_sdist_under_a_tag_set(self) -> None:
-        """The tag pick runs over the wheels; an sdist stays the last resort."""
+        """Prefer a matching wheel even when the source archive is listed first."""
         tags = ResolveTarget.for_declared(
             python_version="3.12", spec=PlatformSpec("linux_x86_64")
         ).tags
-        sdist = make_sdist("1.0")
-        wheel = make_wheel("1.0")
-        versions = [(V("1.0"), sdist), (V("1.0"), wheel)]
+        wheel = make_wheel()
+        versions = ((V("1.0"), make_sdist("1.0")), (V("1.0"), wheel))
+
         assert pick_dist_for_metadata(versions, V("1.0"), tags) is wheel
 
     def test_breaks_a_tag_tie_with_the_cheaper_metadata_source(self) -> None:
@@ -814,31 +737,11 @@ class TestPickDistForMetadata:
         assert pick_dist_for_metadata(versions, V("1.0"), tags) is sidecar
 
     def test_first_match_wins_for_each_dist_kind(self) -> None:
-        """Repeated entries at the same version do not displace the first.
-
-        With nothing to rank the wheels by, the picker keeps the *first*
-        candidate in each preference tier (wheel-with-meta,
-        wheel-without-meta, sdist) it sees, so a later candidate of the
-        same kind never silently overrides an earlier one.
-        """
-        first_meta = make_wheel("1.0")
-        second_meta = WheelFile(
-            filename="pkg-1.0-cp310-cp310-linux_x86_64.whl",
-            url="https://example.com/pkg-1.0-cp310-cp310-linux_x86_64.whl",
-            version="1.0",
-            requires_python=None,
-            has_metadata=True,
-            upload_time=None,
-        )
-        first_plain = make_wheel("1.0", has_metadata=False)
-        second_plain = WheelFile(
-            filename="pkg-1.0-cp311-cp311-linux_x86_64.whl",
-            url="https://example.com/pkg-1.0-cp311-cp311-linux_x86_64.whl",
-            version="1.0",
-            requires_python=None,
-            has_metadata=False,
-            upload_time=None,
-        )
+        """Keep the first file within each metadata preference tier."""
+        first_meta = make_wheel()
+        second_meta = make_wheel(tag="cp310-cp310-linux_x86_64")
+        first_plain = make_wheel(has_metadata=False)
+        second_plain = make_wheel(tag="cp311-cp311-linux_x86_64", has_metadata=False)
         first_sdist = make_sdist("1.0")
         second_sdist = SdistFile(
             filename="pkg-1.0.zip",
@@ -847,32 +750,21 @@ class TestPickDistForMetadata:
             requires_python=None,
             upload_time=None,
         )
-        versions = [
-            (V("1.0"), first_sdist),
-            (V("1.0"), second_sdist),
-            (V("1.0"), first_plain),
-            (V("1.0"), second_plain),
-            (V("1.0"), first_meta),
-            (V("1.0"), second_meta),
+
+        version = V("1.0")
+        versions: list[tuple[Version, DistFile]] = [
+            (version, first_sdist),
+            (version, second_sdist),
+            (version, first_plain),
+            (version, second_plain),
+            (version, first_meta),
+            (version, second_meta),
         ]
-        assert pick_dist_for_metadata(versions, V("1.0"), None) is first_meta
-        # Strip PEP 658 wheels: the plain wheel still wins, first one
-        # encountered wins within the tier.
-        versions_no_meta = [
-            (V("1.0"), first_sdist),
-            (V("1.0"), second_sdist),
-            (V("1.0"), first_plain),
-            (V("1.0"), second_plain),
-        ]
-        assert pick_dist_for_metadata(versions_no_meta, V("1.0"), None) is first_plain
-        # And with sdists only, first sdist wins.
-        versions_sdist_only = [
-            (V("1.0"), first_sdist),
-            (V("1.0"), second_sdist),
-        ]
-        assert (
-            pick_dist_for_metadata(versions_sdist_only, V("1.0"), None) is first_sdist
-        )
+
+        # Remove the highest-ranked pair to exercise the next tier.
+        assert pick_dist_for_metadata(versions, version, None) is first_meta
+        assert pick_dist_for_metadata(versions[:-2], version, None) is first_plain
+        assert pick_dist_for_metadata(versions[:2], version, None) is first_sdist
 
 
 class TestPublicAccessors:
@@ -912,17 +804,18 @@ class TestPublicAccessors:
         assert provider.vcs_source_for("absent") is None
 
     def test_dist_files_for_returns_listing_subset(self) -> None:
-        wheels = [make_wheel("1.0"), make_wheel("2.0"), make_sdist("1.0")]
-        coordinator = make_coordinator(wheels, package="pkg")
+        wheel = make_wheel("1.0")
+        sdist = make_sdist("1.0")
+        coordinator = make_coordinator((wheel, make_wheel("2.0"), sdist), package="pkg")
         provider = Provider(
             coordinator,
             target=_PY312,
             root_requirements={"pkg": SpecifierSet(">=0").to_range()},
         )
-        # Force the listing into the cache by asking for a version
+
         provider.choose_version("pkg", SpecifierSet(">=0").to_range())
-        files = provider.dist_files_for("pkg", V("1.0"))
-        assert len(files) == 2  # one wheel + one sdist
+
+        assert provider.dist_files_for("pkg", V("1.0")) == [wheel, sdist]
         assert provider.dist_files_for("pkg", V("3.0")) == []
 
     def test_dist_files_for_unlisted_returns_empty(self) -> None:
@@ -940,7 +833,7 @@ class TestPublicAccessors:
         version = _CountingVersion(str(mid_version))
 
         assert provider.dist_files_for("pkg", version) == [mid_dist]
-        assert version.comparisons < 20
+        assert 0 < version.comparisons < 20
 
 
 class TestPrereleaseHostTarget:
@@ -1015,14 +908,15 @@ class TestLazyVersionDists:
     """The provider's own listing is indexed one version at a time."""
 
     @staticmethod
-    def _provider() -> tuple[Provider, list[tuple[Version, WheelFile | SdistFile]]]:
-        files = [
+    def _provider() -> tuple[Provider, list[tuple[Version, DistFile]]]:
+        files = (
             make_wheel("3.0"),
             make_wheel("2.0"),
             make_sdist("2.0"),
             make_wheel("1.0"),
-        ]
+        )
         provider = Provider(make_coordinator(files, package="foo"))
+
         return provider, provider.fetch_versions("foo")
 
     def test_picks_only_the_versions_asked_for(
