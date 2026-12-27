@@ -547,6 +547,7 @@ reportUnknownLambdaType = "error"
 reportUnnecessaryCast = "error"
 reportUnnecessaryComparison = "error"
 reportUnusedClass = "error"
+reportUnusedFunction = "error"
 reportUnusedImport = "error"
 reportUnusedVariable = "error"
 reportUntypedBaseClass = "error"
@@ -565,7 +566,6 @@ reportUnknownVariableType = "none"
 # Internal compatibility helpers have callers outside the selected source trees;
 # import boundaries are enforced by tasks/check_boundaries.py.
 reportPrivateUsage = "none"
-reportUnusedFunction = "none"
 # Defensive checks also reject values supplied outside the annotated API.
 reportUnnecessaryIsInstance = "none"
 executionEnvironments = [
