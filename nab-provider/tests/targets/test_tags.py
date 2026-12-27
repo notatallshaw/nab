@@ -155,26 +155,13 @@ class TestPlatformSpecKnobsBelongToTheirPlatform:
         with pytest.raises(ValueError, match=f"below {floor}"):
             PlatformSpec(platform_id, runs_on_macos=runs_on_macos)
 
-    @pytest.mark.parametrize(
-        ("kwargs", "message"),
-        [
-            ({"platform_id": "linux_x86_64", "runs_on_libc": (2, 500)}, "runs-on-libc"),
-            (
-                {"platform_id": "macos_arm64", "runs_on_macos": (500, 0)},
-                "runs-on-macos",
-            ),
-        ],
-    )
-    def test_a_version_above_every_release_raises(
-        self, kwargs: dict[str, object], message: str
-    ) -> None:
-        """One tag is named per version below the declared one.
+    def test_rejects_an_oversized_libc_minor_version(self) -> None:
+        with pytest.raises(ValueError, match=r"runs-on-libc.*higher than any release"):
+            PlatformSpec("linux_x86_64", runs_on_libc=(2, 500))
 
-        A typo of a few extra digits would otherwise build platform tags
-        until the process ran out of memory.
-        """
-        with pytest.raises(ValueError, match=f"{message}.*higher than any release"):
-            PlatformSpec(**kwargs)  # type: ignore[arg-type]
+    def test_rejects_an_oversized_macos_major_version(self) -> None:
+        with pytest.raises(ValueError, match=r"runs-on-macos.*higher than any release"):
+            PlatformSpec("macos_arm64", runs_on_macos=(500, 0))
 
     @pytest.mark.parametrize(
         ("libc", "runs_on_libc", "message"),
@@ -290,24 +277,42 @@ class TestPlatformSpecFields:
     """Check platform fields and cache-key equality."""
 
     @pytest.mark.parametrize(
-        ("platform_id", "knob", "value"),
+        ("declared", "field"),
         [
-            ("linux_x86_64", "libc", "musl"),
-            ("linux_x86_64", "runs_on_libc", (2, 28)),
-            ("macos_arm64", "runs_on_macos", (14, 0)),
-            ("linux_x86_64", "platform_release", "5.15.0"),
-            ("linux_x86_64", "platform_version", "#1 SMP"),
-            ("linux_x86_64", "free_threaded", True),
+            (PlatformSpec("linux_x86_64", libc="musl"), "libc='musl'"),
+            (
+                PlatformSpec("linux_x86_64", runs_on_libc=(2, 28)),
+                "runs_on_libc=(2, 28)",
+            ),
+            (
+                PlatformSpec("macos_arm64", runs_on_macos=(14, 0)),
+                "runs_on_macos=(14, 0)",
+            ),
+            (
+                PlatformSpec("linux_x86_64", platform_release="5.15.0"),
+                "platform_release='5.15.0'",
+            ),
+            (
+                PlatformSpec("linux_x86_64", platform_version="#1 SMP"),
+                "platform_version='#1 SMP'",
+            ),
+            (PlatformSpec("linux_x86_64", free_threaded=True), "free_threaded=True"),
+            (PlatformSpec("windows_amd64", pypy_abi="pp80"), "pypy_abi='pp80'"),
+            (
+                PlatformSpec("linux_x86_64", graalpy_abi="graalpy253"),
+                "graalpy_abi='graalpy253'",
+            ),
+            (
+                PlatformSpec("android_x86_64", android_api_level=31),
+                "android_api_level=31",
+            ),
         ],
     )
-    def test_a_declared_knob_separates_the_spec_from_the_default(
-        self, platform_id: str, knob: str, value: object
+    def test_each_field_distinguishes_the_target_from_its_default(
+        self, declared: PlatformSpec, field: str
     ) -> None:
-        """A spec with one knob off the default is unequal, and its repr names it."""
-        declared = PlatformSpec(platform_id, **{knob: value})  # type: ignore[arg-type]
-
-        assert declared != PlatformSpec(platform_id)
-        assert f"{knob}={value!r}" in repr(declared)
+        assert declared != PlatformSpec(declared.platform_id)
+        assert field in repr(declared)
 
     def test_the_platform_id_separates_two_otherwise_equal_specs(self) -> None:
         """``platform_id`` is a compared field, and the repr names it."""
@@ -327,12 +332,14 @@ class TestPlatformSpecFields:
         class ExtendedSpec(PlatformSpec):
             """A platform spec with mutable ancillary data."""
 
-            note: str
+            note = ""
 
         spec = ExtendedSpec("linux_x86_64")
         spec.note = "extra"
         assert spec.note == "extra"
+
         del spec.note
+        assert spec.note == ExtendedSpec.note
 
 
 class TestLibcFamilyExclusivity:
@@ -1085,6 +1092,20 @@ class TestWheelRank:
     rejected or non-wheel filename returns None.
     """
 
+    def test_repeated_host_tag_keeps_its_first_position(self) -> None:
+        native = Tag("cp311", "cp311", "manylinux_2_17_x86_64")
+        portable = Tag("py3", "none", "any")
+        host = (native, native, portable, native)
+        tags = TagSet.for_host(tags_source=lambda: host)
+        preferred = _wheel(f"pkg-1.0-{native}.whl")
+        fallback = _wheel(f"pkg-1.0-{portable}.whl")
+
+        assert tags.ordered == host
+        assert tags.pick((fallback, preferred)) is preferred
+        assert tags.pick((preferred, fallback)) is preferred
+        assert tags.rank == {native: 0, portable: 2}
+        assert tags.wheel_rank(preferred.filename) == (0, (-1, ""))
+
     def test_tie_wheels_share_rank(self) -> None:
         """py2.py3-none-any and py3-none-any tie for a py3 target."""
         tags = TagSet.for_spec(python_version="3.11", spec=PlatformSpec("linux_x86_64"))
@@ -1579,6 +1600,21 @@ class TestWheelRankAgreesWithExpandedOrder:
         for index, tag in enumerate(tags.ordered):
             assert tags.rank[tag] == index
             assert tags.wheel_rank(f"p-1.0-{tag}.whl") == (index, (-1, ""))
+
+    def test_repeated_platforms_and_abis_keep_their_first_positions(self) -> None:
+        native = ("cp311", "cp311", None)
+        stable = ("cp311", "abi3", None)
+        platforms = ("manylinux_2_28_x86_64", "manylinux_2_17_x86_64")
+
+        # The same tag can occur explicitly before or after its platform block.
+        early = ("cp311", "abi3", platforms[1])
+        late = ("cp311", "cp311", platforms[0])
+        tags = TagSet((early, native, stable, native, late), (*platforms, platforms[0]))
+
+        for tag in tags.members:
+            first = tags.ordered.index(tag)
+            assert tags.rank[tag] == first
+            assert tags.wheel_rank(f"pkg-1.0-{tag}.whl") == (first, (-1, ""))
 
 
 class TestPyPyAbiSelection:

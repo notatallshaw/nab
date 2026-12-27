@@ -2,165 +2,124 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
-from packaging import tags as upstream_tags
-from packaging import utils as upstream_utils
-from packaging.utils import BuildTag
+from packaging.tags import Tag, compatible_tags, cpython_tags
+from packaging.utils import BuildTag, parse_wheel_filename
 
 from nab_candidates.records import replace_record
 from nab_provider.index.files import WheelFile
-from nab_provider.targets.platforms import PLATFORM_ARCH
+from nab_provider.targets.platforms import PLATFORM_ARCH, PLATFORM_KIND
 from nab_provider.targets.tags import (
     _MACOS_TAG_FLOOR,
     PlatformSpec,
     TagSet,
     _platform_tags_for_spec,
 )
+from nab_provider.testing import make_wheel
 
 from .settings import PROPERTY_SETTINGS
 
 pytestmark = pytest.mark.property
 
-PY_VERSIONS = ("3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14")
-PLATFORM_IDS = (
-    "linux_x86_64",
-    "linux_aarch64",
-    "macos_arm64",
-    "macos_x86_64",
-    "windows_amd64",
-)
-
-LINUX_IDS = tuple(p for p in PLATFORM_IDS if p.startswith("linux_"))
-MACOS_IDS = tuple(p for p in PLATFORM_IDS if p.startswith("macos_"))
-
-# A knob only its own platform reads is a construction error, so each
-# platform draws its own.
-linux_specs = st.one_of(
-    st.builds(
-        PlatformSpec,
-        platform_id=st.sampled_from(LINUX_IDS),
-        libc=st.just("glibc"),
-        runs_on_libc=st.tuples(st.just(2), st.integers(0, 35)),
-        free_threaded=st.booleans(),
-    ),
-    st.builds(
-        PlatformSpec,
-        platform_id=st.sampled_from(LINUX_IDS),
-        libc=st.just("musl"),
-        runs_on_libc=st.tuples(st.just(1), st.integers(0, 4)),
-        free_threaded=st.booleans(),
-    ),
-)
-macos_specs = st.sampled_from(MACOS_IDS).flatmap(
-    lambda platform_id: st.builds(
-        PlatformSpec,
-        platform_id=st.just(platform_id),
-        runs_on_macos=st.none()
-        | st.tuples(st.integers(10, 15), st.integers(0, 15)).filter(
-            lambda v: v >= _MACOS_TAG_FLOOR[PLATFORM_ARCH[platform_id]]
-        ),
-        free_threaded=st.booleans(),
-    )
-)
-windows_specs = st.builds(
-    PlatformSpec,
-    platform_id=st.just("windows_amd64"),
-    free_threaded=st.booleans(),
-)
-specs = st.one_of(linux_specs, macos_specs, windows_specs)
+# Hypothesis draws each argument from its annotation, including the strategies
+# for combinations such as a platform with its supported version fields.
+PythonVersion = Literal["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+Implementation = Literal["cpython", "pypy", "graalpy"]
 
 
-def _triples(tag_iter: object) -> list[tuple[str, str, str]]:
-    """Flatten an iterable of ``Tag`` into (interpreter, abi, platform) triples."""
-    return [(t.interpreter, t.abi, t.platform) for t in tag_iter]  # type: ignore[attr-defined]
+@st.composite
+def declared_platforms(draw: st.DrawFn) -> PlatformSpec:
+    """Generate a target using only the settings its platform accepts."""
+    platform = draw(st.sampled_from(tuple(PLATFORM_KIND)))
+    kind = PLATFORM_KIND[platform]
+    threaded = draw(st.booleans())
 
-
-def _oracle_tags_in_order(
-    python_version: str,
-    platforms: list[str],
-    implementation: str,
-    *,
-    free_threaded: bool,
-) -> list[tuple[str, str, str]]:
-    """Rebuild a declared target's tag order with upstream ``packaging.tags``."""
-    major, minor = (int(p) for p in python_version.split("."))
-    py = (major, minor)
-    out: list[tuple[str, str, str]] = []
-    if implementation == "pypy":
-        interpreter = f"pp{major}{minor}"
-        abi = f"pypy{major}{minor}_pp73"
-        out += [(interpreter, abi, p) for p in platforms]
-        out += [(interpreter, "none", p) for p in platforms]
-        # Upstream ``sys_tags`` hands ``compatible_tags`` the major-only
-        # ``pp3`` on PyPy, so the interpreter-specific "any" tag a real
-        # PyPy advertises is ``pp3-none-any``.
-        compat_interpreter = f"pp{major}"
-    else:
-        interpreter = f"cp{major}{minor}"
-        cp_abi = interpreter + ("t" if free_threaded else "")
-        out += _triples(
-            upstream_tags.cpython_tags(
-                python_version=py, abis=[cp_abi], platforms=platforms
+    if kind == "linux":
+        if draw(st.booleans()):
+            return PlatformSpec(
+                platform,
+                libc="musl",
+                runs_on_libc=(1, draw(st.integers(0, 4))),
+                free_threaded=threaded,
             )
+
+        return PlatformSpec(
+            platform,
+            runs_on_libc=(2, draw(st.integers(0, 35))),
+            free_threaded=threaded,
         )
-        compat_interpreter = interpreter
-    out += _triples(
-        upstream_tags.compatible_tags(
-            python_version=py, interpreter=compat_interpreter, platforms=platforms
-        )
-    )
-    return out
+
+    if kind == "macos":
+        floor = _MACOS_TAG_FLOOR[PLATFORM_ARCH[platform]]
+        versions = st.tuples(st.integers(10, 15), st.integers(0, 15))
+        deployment = draw(st.none() | versions.filter(lambda version: version >= floor))
+        return PlatformSpec(platform, runs_on_macos=deployment, free_threaded=threaded)
+
+    if kind == "android":
+        level = draw(st.sampled_from((None, 16, 21, 35)))
+        return PlatformSpec(platform, android_api_level=level, free_threaded=threaded)
+
+    return PlatformSpec(platform, free_threaded=threaded)
 
 
-class TestTagOrderMatchesUpstream:
-    """``TagSet.for_spec`` defines the install-preference ranking every
-    wheel choice uses. Rebuilding it with upstream
-    ``cpython_tags``/``compatible_tags`` over the same platform list
-    must agree exactly.
-    """
+DeclaredPlatform = Annotated[PlatformSpec, declared_platforms()]
 
-    @given(
-        python_version=st.sampled_from(PY_VERSIONS),
-        spec=specs,
-        implementation=st.sampled_from(["cpython", "pypy"]),
-    )
-    @PROPERTY_SETTINGS
-    def test_tag_order_matches_upstream(
-        self, python_version: str, spec: PlatformSpec, implementation: str
-    ) -> None:
-        """Nab tag order equals the upstream-rebuilt order."""
+
+def _tag_orders(
+    python_version: PythonVersion, spec: PlatformSpec, implementation: Implementation
+) -> tuple[TagSet, tuple[Tag, ...]]:
+    """Build nab's compact tag order and an independent full expansion."""
+    major, minor = map(int, python_version.split("."))
+    platforms = _platform_tags_for_spec(spec)
+
+    if implementation == "cpython":
+        interpreter = f"cp{major}{minor}"
+        abi = interpreter + ("t" if spec.free_threaded else "")
+        native = cpython_tags((major, minor), abis=[abi], platforms=platforms)
+        portable_interpreter = interpreter
+    else:
+        # PyPy also advertises pp3-none-any. GraalPy has no corresponding tag.
         if implementation == "pypy":
             spec = replace_record(spec, pypy_abi="pp73")
-        platforms = _platform_tags_for_spec(spec)
-        got = _triples(
-            TagSet.for_spec(
-                python_version=python_version, spec=spec, implementation=implementation
-            ).ordered
-        )
-        expected = _oracle_tags_in_order(
-            python_version,
-            platforms,
-            implementation,
-            free_threaded=spec.free_threaded,
-        )
-        assert got == expected
+            interpreter = f"pp{major}{minor}"
+            abi = f"pypy{major}{minor}_pp73"
+            portable_interpreter = f"pp{major}"
+        else:
+            spec = replace_record(spec, graalpy_abi="graalpy253")
+            interpreter = f"graalpy{major}{minor}"
+            abi = f"graalpy253_{major}{minor}_native"
+            portable_interpreter = None
 
+        native = (
+            Tag(interpreter, family, platform)
+            for family in (abi, "none")
+            for platform in platforms
+        )
 
-def _wheel(filename: str) -> WheelFile:
-    """Build a minimal ``WheelFile`` for a literal filename."""
-    return WheelFile(
-        filename=filename,
-        url=f"https://example.com/{filename}",
-        version="1.0",
-        requires_python=None,
-        has_metadata=True,
-        upload_time=None,
+    target = TagSet.for_spec(
+        python_version=python_version, spec=spec, implementation=implementation
     )
+    portable = compatible_tags((major, minor), portable_interpreter, platforms)
+    return target, (*native, *portable)
 
 
-KNOWN_PLATS = (
+@given(...)
+@PROPERTY_SETTINGS
+def test_tag_order_matches_packaging(
+    python_version: PythonVersion,
+    spec: DeclaredPlatform,
+    implementation: Implementation,
+) -> None:
+    target, expected = _tag_orders(python_version, spec, implementation)
+
+    assert target.ordered == expected
+
+
+WHEEL_PLATFORMS = (
     "any",
     "manylinux_2_17_x86_64",
     "manylinux2014_x86_64",
@@ -172,9 +131,10 @@ KNOWN_PLATS = (
     "macosx_10_13_x86_64",
     "macosx_10_9_universal2",
     "win_amd64",
+    "android_21_x86_64",
     "manylinux_2_17_aarch64",
 )
-KNOWN_PYS = (
+WHEEL_INTERPRETERS = (
     "py3",
     "py2.py3",
     "cp38",
@@ -183,77 +143,59 @@ KNOWN_PYS = (
     "cp311",
     "cp312",
     "cp313",
+    "cp315",
     "pp310",
+    "graalpy313",
 )
-KNOWN_ABIS = ("none", "abi3", "cp310", "cp311", "cp312", "pypy310_pp73")
+WHEEL_ABIS = (
+    "none",
+    "abi3",
+    "abi3t",
+    "cp310",
+    "cp311",
+    "cp312",
+    "cp313",
+    "cp315t",
+    "pypy310_pp73",
+    "graalpy253_313_native",
+)
 
 
 @st.composite
-def realistic_wheels(draw: st.DrawFn) -> WheelFile:
-    """Generate a wheel with realistic interpreter/abi/platform tags."""
-    py = draw(st.sampled_from(KNOWN_PYS))
-    abi = draw(st.sampled_from(KNOWN_ABIS))
-    plat = draw(st.sampled_from(KNOWN_PLATS))
-    return _wheel(f"pkg-1.0-{py}-{abi}-{plat}.whl")
+def wheel_files(draw: st.DrawFn) -> WheelFile:
+    """Mix compatible, compressed and foreign wheel tags."""
+    interpreter = draw(st.sampled_from(WHEEL_INTERPRETERS))
+    abi = draw(st.sampled_from(WHEEL_ABIS))
+    platform = draw(st.sampled_from(WHEEL_PLATFORMS))
+    return make_wheel(tag=f"{interpreter}-{abi}-{platform}")
 
 
-class TestSelectWheelMinimizesUpstreamRank:
-    """`PEP 425`_ preference: installers pick the wheel matching the
-    earliest tag in the compatibility order.  The selected wheel's best
-    rank, computed with upstream packaging throughout, must equal the
-    minimum over all candidate wheels.
+WheelChoices = Annotated[list[WheelFile], st.lists(wheel_files(), max_size=8)]
 
-    .. _PEP 425: https://peps.python.org/pep-0425/#use
-    """
 
-    @given(
-        wheels=st.lists(realistic_wheels(), min_size=0, max_size=8),
-        python_version=st.sampled_from(PY_VERSIONS),
-        spec=specs,
-        implementation=st.sampled_from(["cpython", "pypy"]),
+@given(...)
+@example(
+    wheels=[make_wheel(tag="py2.py3-none-any"), make_wheel()],
+    python_version="3.15",
+    spec=PlatformSpec("linux_x86_64"),
+    implementation="cpython",
+)
+@PROPERTY_SETTINGS
+def test_pick_uses_the_first_matching_tag(
+    wheels: WheelChoices,
+    python_version: PythonVersion,
+    spec: DeclaredPlatform,
+    implementation: Implementation,
+) -> None:
+    target, order = _tag_orders(python_version, spec, implementation)
+    offered = [(wheel, parse_wheel_filename(wheel.filename)[3]) for wheel in wheels]
+
+    # Walking the tags first keeps the earliest match, even if a tag repeats.
+    expected = next(
+        (wheel for tag in order for wheel, tags in offered if tag in tags), None
     )
-    @PROPERTY_SETTINGS
-    def test_select_wheel_minimizes_upstream_rank(
-        self,
-        wheels: list[WheelFile],
-        python_version: str,
-        spec: PlatformSpec,
-        implementation: str,
-    ) -> None:
-        """The selected wheel's best upstream rank is the minimum over all wheels."""
-        if implementation == "pypy":
-            spec = replace_record(spec, pypy_abi="pp73")
-        platforms = _platform_tags_for_spec(spec)
-        order = _oracle_tags_in_order(
-            python_version,
-            platforms,
-            implementation,
-            free_threaded=spec.free_threaded,
-        )
-        rank = {t: i for i, t in enumerate(order)}
 
-        def best_rank(w: WheelFile) -> int | None:
-            stem = w.filename[:-4]
-            tag_str = "-".join(stem.split("-")[-3:])
-            triples = {
-                (t.interpreter, t.abi, t.platform)
-                for t in upstream_tags.parse_tag(tag_str)
-            }
-            ranks = [rank[t] for t in triples if t in rank]
-            return min(ranks) if ranks else None
-
-        oracle_ranks = [r for w in wheels if (r := best_rank(w)) is not None]
-        chosen = TagSet.for_spec(
-            python_version=python_version, spec=spec, implementation=implementation
-        ).pick(wheels)
-        if not oracle_ranks:
-            assert chosen is None
-            return
-        assert chosen is not None
-        assert best_rank(chosen) == min(oracle_ranks), (
-            f"chose {chosen.filename} rank {best_rank(chosen)}; "
-            f"best available {min(oracle_ranks)}"
-        )
+    assert target.pick(wheels) is expected
 
 
 BUILD_TAGS = (
@@ -270,51 +212,44 @@ BUILD_TAGS = (
 )
 
 
-class TestBuildTagOrderMatchesUpstream:
-    """`PEP 427`_ orders same-tag wheels by build number, an absent tag
-    lowest.  Upstream ``parse_wheel_filename`` reads the whole leading
-    digit run, so ``TagSet.pick`` must choose a wheel whose upstream
-    build tag is the maximum over all candidate wheels.
+WheelBuilds = Annotated[
+    list[str],
+    st.lists(st.sampled_from(BUILD_TAGS), min_size=1, max_size=4, unique=True),
+]
 
-    .. _PEP 427: https://peps.python.org/pep-0427/#file-name-convention
-    """
 
-    @given(
-        builds=st.lists(
-            st.sampled_from(BUILD_TAGS), min_size=1, max_size=4, unique=True
-        ),
-        untagged=st.booleans(),
-        python_version=st.sampled_from(PY_VERSIONS),
+def _build_tag(wheel: WheelFile) -> BuildTag:
+    return parse_wheel_filename(wheel.filename)[2]
+
+
+@given(...)
+@PROPERTY_SETTINGS
+def test_pick_prefers_the_highest_build_tag(
+    builds: WheelBuilds, *, untagged: bool, python_version: PythonVersion
+) -> None:
+    wheels = [
+        WheelFile(
+            filename=f"pkg-1.0-{build}-py3-none-any.whl",
+            url=f"https://example.com/pkg-1.0-{build}-py3-none-any.whl",
+            version="1.0",
+            requires_python=None,
+            has_metadata=True,
+            upload_time=None,
+        )
+        for build in builds
+    ]
+    if untagged:
+        wheels.append(make_wheel())
+
+    target = TagSet.for_spec(
+        python_version=python_version, spec=PlatformSpec("linux_x86_64")
     )
-    @PROPERTY_SETTINGS
-    def test_pick_prefers_the_highest_upstream_build_tag(
-        self, builds: list[str], untagged: bool, python_version: str
-    ) -> None:
-        """The picked wheel carries the highest upstream build tag."""
-        wheels = [_wheel(f"pkg-1.0-{build}-py3-none-any.whl") for build in builds]
-        if untagged:
-            wheels.append(_wheel("pkg-1.0-py3-none-any.whl"))
 
-        def oracle_build(w: WheelFile) -> BuildTag:
-            return upstream_utils.parse_wheel_filename(w.filename)[2]
-
-        chosen = TagSet.for_spec(
-            python_version=python_version, spec=PlatformSpec("linux_x86_64")
-        ).pick(wheels)
-        assert chosen is not None
-        assert oracle_build(chosen) == max(oracle_build(w) for w in wheels)
+    assert target.pick(wheels) is max(wheels, key=_build_tag)
 
 
-class TestAcceptedSpecNamesAPlatform:
-    """Every accepted :class:`PlatformSpec` names at least one platform tag.
-
-    ``packaging.tags`` reads an empty ``platforms`` argument as "unset" and
-    falls back to the tags of the running host, so a spec naming no platform
-    tag would resolve for nab's own machine rather than the declared one.
-    """
-
-    @given(spec=specs)
-    @PROPERTY_SETTINGS
-    def test_platform_tags_are_never_empty(self, spec: PlatformSpec) -> None:
-        """An accepted spec always names a platform tag of its own."""
-        assert _platform_tags_for_spec(spec)
+@given(...)
+@PROPERTY_SETTINGS
+def test_platform_tags_are_never_empty(spec: DeclaredPlatform) -> None:
+    """Packaging would substitute the host platforms for an empty sequence."""
+    assert _platform_tags_for_spec(spec)
