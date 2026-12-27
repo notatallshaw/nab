@@ -1647,6 +1647,14 @@ class FetchCoordinator:
             req.package, req.version, req.url, req.hashes
         )
         source_key = sdist_artifact_key(req.version, req.url)
+
+        # The client holds the download for a possible build. Release it before
+        # waking the provider if only other releases can be built.
+        if self._sdist_archive_hold is not None and not builds_remote_sdists(
+            self._build_config, release=(req.package, req.version)
+        ):
+            self._sdist_archive_hold.take(req.package, source_key)
+
         self._publish_sdist_files(req.package, source_key, pkg_info, pyproject)
 
     def _publish_sdist_files(

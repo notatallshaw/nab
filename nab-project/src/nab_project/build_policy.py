@@ -31,22 +31,31 @@ __all__ = ["builds_remote_sdists", "enforce_build_policy_for_targets"]
 _logger = logging.getLogger(__name__)
 
 
-def builds_remote_sdists(inputs: ResolveInputs | None) -> bool:
-    """Whether ``inputs`` names ``build-remote`` anywhere.
+def builds_remote_sdists(
+    inputs: ResolveInputs | None, *, release: tuple[str, str] | None = None
+) -> bool:
+    """Check whether the configuration permits any remote builds.
 
-    Coarser than :meth:`~nab_provider.provider.Provider.effective_build_policy`,
-    which decides per version. Holding sdist archives is a whole-run decision,
-    so an upper bound on what could reach a build is enough.
+    Supply a canonical name and version to narrow the package rules to one
+    release. Project and index policies can still permit a build. The provider
+    decides the effective policy for the serving index and target.
     """
     if inputs is None:
         return False
     if inputs.build_policy is BuildPolicy.BUILD_REMOTE:
         return True
 
+    for override in inputs.package_overrides:
+        if override.build_policy is not BuildPolicy.BUILD_REMOTE:
+            continue
+        if release is None:
+            return True
+
+        package, version = release
+        if override.name == package and version in override.version_range:
+            return True
+
     return any(
-        override.build_policy is BuildPolicy.BUILD_REMOTE
-        for override in inputs.package_overrides
-    ) or any(
         override.build_policy is BuildPolicy.BUILD_REMOTE
         for override in inputs.index_overrides.values()
     )
