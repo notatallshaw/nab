@@ -6,7 +6,6 @@ from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
-from packaging.markers import default_environment
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.utils import InvalidName, canonicalize_name
@@ -31,6 +30,7 @@ from nab_provider.provider import (
 )
 from nab_provider.requirements.expand import expand_self_extras
 from nab_provider.sources.vcs_admission import VcsConfig, VcsPolicy, admit_vcs_url
+from nab_provider.targets.environment import host_environment
 from nab_provider.targets.markers import dependency_marker_holds, marker_uses_extra
 from nab_provider.yanked.search import YankSearchProvider
 from nab_resolver.errors import ResolutionError
@@ -39,12 +39,13 @@ from nab_resolver.types import RootRequirement
 from .resolution import proved_conflict
 
 if TYPE_CHECKING:
-    from collections.abc import AbstractSet, Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import datetime
 
+    from packaging.utils import NormalizedName
     from packaging.version import Version
 
-    from nab_project.fetch.coordinator import FetchCoordinator
+    from nab_provider.fetch_port import FetchPort
     from nab_provider.targets.model import ResolveTarget
     from nab_resolver.resolver import Resolver
 
@@ -96,7 +97,7 @@ def parse_requirements(
     requirement_strings: list[str],
     *,
     vcs_config: VcsConfig | None = None,
-    marker_environment: dict[str, str] | None = None,
+    marker_environment: Mapping[str, str] | None = None,
 ) -> BenchmarkRequirements:
     """Return admitted declarations and ranges for one benchmark target.
 
@@ -104,9 +105,10 @@ def parse_requirements(
     extra names share one resolver key, as they do in a project resolve.
     """
     config = vcs_config or VcsConfig()
-    env = dict(default_environment())
+    env = host_environment()
     if marker_environment:
         env.update(marker_environment)
+
     reqs = BenchmarkRequirements()
     for req_str in requirement_strings:
         req = Requirement(req_str)
@@ -119,6 +121,7 @@ def parse_requirements(
                 f" implemented: {req.name} @ {req.url}"
             )
             raise NotImplementedError(msg)
+
         reqs.declarations.append(req)
         name = canonicalize_name(req.name)
         term = (
@@ -180,7 +183,7 @@ def expand_project_extras(
 ) -> list[str]:
     """Collect the original requirement strings from extras active on this target."""
     project = canonicalize_name(project_name)
-    optional = {
+    optional: dict[str, list[str]] = {
         canonicalize_name(key): deps for key, deps in optional_dependencies.items()
     }
     selected = expand_self_extras(
@@ -240,21 +243,24 @@ def _scenario_string_list(
     scenario_name: str,
     field: str,
     value: object,
+    *,
+    allow_empty: bool = False,
 ) -> list[str]:
-    """Validate and copy one scenario list of strings."""
+    """Validate a list and leave the interpretation of VCS strings to the policy."""
     if type(value) is not list:
         msg = f"{scenario_name}: {field} must be a list, got {type(value).__name__}"
         raise TypeError(msg)
 
+    expected = "a string" if allow_empty else "a non-empty string"
     strings: list[str] = []
     for index, item in enumerate(value):
         if not isinstance(item, str):
             msg = (
-                f"{scenario_name}: {field}[{index}] must be a non-empty string, "
+                f"{scenario_name}: {field}[{index}] must be {expected}, "
                 f"got {type(item).__name__}"
             )
             raise TypeError(msg)
-        if not item:
+        if not item and not allow_empty:
             msg = f"{scenario_name}: {field}[{index}] must be a non-empty string"
             raise ValueError(msg)
         strings.append(item)
@@ -578,7 +584,7 @@ def parse_scenario_build_packages(
         )
         raise TypeError(msg)
 
-    packages: list[tuple[str, str]] = []
+    packages: list[tuple[str, NormalizedName]] = []
     for position, name in enumerate(raw):
         if not isinstance(name, str):
             msg = (
@@ -680,38 +686,17 @@ def parse_vcs_policy(
         raise ValueError(msg) from exc
 
 
-def _scenario_vcs_string_list(
-    scenario_name: str,
-    field: str,
-    value: object,
-) -> list[str]:
-    """Validate and copy one VCS list without interpreting its strings."""
-    if type(value) is not list:
-        msg = f"{scenario_name}: {field} must be a list, got {type(value).__name__}"
-        raise TypeError(msg)
-
-    strings: list[str] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, str):
-            msg = (
-                f"{scenario_name}: {field}[{index}] must be a string, "
-                f"got {type(item).__name__}"
-            )
-            raise TypeError(msg)
-        strings.append(item)
-    return strings
-
-
 def parse_vcs_allowed_schemes(
     scenario_name: str,
     scenario: Mapping[str, object],
 ) -> frozenset[str]:
     """Return a scenario's copied VCS scheme allowlist as a set."""
     return frozenset(
-        _scenario_vcs_string_list(
+        _scenario_string_list(
             scenario_name,
             "vcs_allowed_schemes",
             scenario.get("vcs_allowed_schemes", []),
+            allow_empty=True,
         )
     )
 
@@ -722,10 +707,11 @@ def parse_vcs_allowed_repos(
 ) -> tuple[str, ...]:
     """Return a scenario's copied VCS repository allowlist in declaration order."""
     return tuple(
-        _scenario_vcs_string_list(
+        _scenario_string_list(
             scenario_name,
             "vcs_allowed_repos",
             scenario.get("vcs_allowed_repos", []),
+            allow_empty=True,
         )
     )
 
@@ -768,7 +754,7 @@ def _package_overrides(
 
         route_indexes[name] = index
 
-    build_policies = {
+    build_policies: dict[str, BuildPolicy] = {
         canonicalize_name(package): policy
         for package, policy in build_policy_overrides.items()
     }
@@ -821,7 +807,7 @@ def direct_packages_from_requirements(
 
 def _constraints_with_extra_proxies(
     constraints: Mapping[str, VersionRange],
-    root_extras: AbstractSet[tuple[str, str]],
+    root_extras: Iterable[tuple[str, str]],
 ) -> Mapping[str, VersionRange]:
     """Return immutable constraints extended to the requested root-extra proxies.
 
@@ -857,13 +843,17 @@ def build_benchmark_resolver_inputs(
         requirements=requirements,
         constraints=resolver_constraints,
         root_extras=root_extras,
-        declarations=tuple(getattr(requirements, "declarations", ()))
-        + tuple(getattr(constraints, "declarations", ())),
+        declarations=tuple(
+            declaration
+            for source in (requirements, constraints)
+            if isinstance(source, BenchmarkRequirements)
+            for declaration in source.declarations
+        ),
     )
 
 
 def build_benchmark_provider(
-    coordinator: FetchCoordinator,
+    coordinator: FetchPort,
     *,
     config: ResolveInputs,
     target: ResolveTarget,
@@ -914,7 +904,7 @@ def retry_yanked_resolution(
     ):
         raise error
 
-    roots = [
+    roots: list[RootRequirement[str, Version]] = [
         RootRequirement(name, constraint, name)
         for name, constraint in inputs.requirements.items()
     ]
@@ -931,19 +921,16 @@ def retry_yanked_resolution(
             withdrawal=error if isinstance(error, YankAdmissionRequiredError) else None
         )
     finally:
-        stats.rounds = search.stats.rounds
-        for name in (
-            "rounds",
-            "decisions",
-            "conflicts",
-            "derivations",
-            "backjumps",
-            "restarts",
-            "incompatibilities_learned",
-            "targeted_backtracks",
-        ):
-            setattr(
-                resolver.stats,
-                name,
-                getattr(resolver.stats, name) + getattr(search.stats, name),
-            )
+        # Package keys differ between the ordinary solve and its retry.
+        # Combine the search counts and leave both package maps alone.
+        retry = search.stats
+        stats.rounds = retry.rounds
+        totals = resolver.stats
+        totals.rounds += retry.rounds
+        totals.decisions += retry.decisions
+        totals.conflicts += retry.conflicts
+        totals.derivations += retry.derivations
+        totals.backjumps += retry.backjumps
+        totals.restarts += retry.restarts
+        totals.incompatibilities_learned += retry.incompatibilities_learned
+        totals.targeted_backtracks += retry.targeted_backtracks
