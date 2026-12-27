@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import html
-import io
 import tarfile
 import zipfile
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, Literal, NoReturn
 
 import pytest
 from packaging.markers import default_environment
 from packaging.pylock import Pylock
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_project.download import DownloadError, download_lock
@@ -25,6 +25,7 @@ from nab_provider.metadata import WheelMetadata
 from nab_provider.policy import BuildPolicy
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.testing import pkg_override
+from nab_test_support.archives import build_tarball, build_zip
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -44,7 +45,7 @@ class _NoNetwork:
 def _sdist(
     directory: Path,
     name: str,
-    suffix: str,
+    suffix: Literal[".zip", ".tar.gz"],
     *,
     legacy: bool = False,
     dependency: str = "",
@@ -62,19 +63,10 @@ def _sdist(
         (f"{name}-{version}/setup.py", b"# source"),
     ]
 
-    output = io.BytesIO()
-    if suffix == ".zip":
-        with zipfile.ZipFile(output, "w") as archive:
-            for filename, data in members:
-                archive.writestr(filename, data)
-    else:
-        with tarfile.open(fileobj=output, mode="w:gz") as archive:
-            for filename, data in members:
-                member = tarfile.TarInfo(filename)
-                member.size = len(data)
-                archive.addfile(member, io.BytesIO(data))
+    data = build_zip(members) if suffix == ".zip" else build_tarball(members)
     path = directory / f"{name}-{version}{suffix}"
-    path.write_bytes(output.getvalue())
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
 
     listing = directory / name / "index.html"
     listing.parent.mkdir(exist_ok=True)
@@ -84,7 +76,6 @@ def _sdist(
         else ""
     )
     with listing.open("a", encoding="utf-8") as page:
-        digest = hashlib.sha256(output.getvalue()).hexdigest()
         page.write(
             f'<a href="../{path.name}#sha256={digest}"{python_attribute}>'
             f"{path.name}</a>\n"
@@ -161,6 +152,11 @@ def test_target_specific_sdists_survive_universal_lock(
     zipped = _sdist(
         directory, "pkg", ".zip", dependency="child==2", requires_python=">=3.12"
     )
+
+    # The index reads metadata by content. Both formats must reach the resolver.
+    assert tarfile.is_tarfile(tarball)
+    assert zipfile.is_zipfile(zipped)
+
     inputs = ResolveInputs(
         indexes=(index,), allow_zip_sdists=True, build_policy=BuildPolicy.NEVER
     )
@@ -194,9 +190,11 @@ def test_target_specific_sdists_survive_universal_lock(
 
             assert len(selected) == 2
             packages = {package.name: package for package, _ in selected}
-            assert packages["child"].version == Version(child_version)
+            assert packages[canonicalize_name("child")].version == Version(
+                child_version
+            )
 
-            package = packages["pkg"]
+            package = packages[canonicalize_name("pkg")]
             assert package.sdist is not None
             assert package.sdist.name == archive.name
             assert package.sdist.hashes == {
