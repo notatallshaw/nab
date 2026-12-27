@@ -1,6 +1,5 @@
 """Fixtures for the index distribution's tests."""
 
-# ruff: noqa: INP001 - Pytest discovers this module at the distribution root.
 import json
 from types import SimpleNamespace
 

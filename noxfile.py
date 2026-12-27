@@ -39,18 +39,37 @@ DEV_LOCK = "pylock.dev.toml"
 BUILD_LOCK = ".github/requirements/pylock.build.toml"
 
 ROOT = Path(__file__).resolve().parent
-TYPED_TREES = [*(f"{member}/src" for member in MEMBERS), "src", "tasks", "benchmarks"]
+TYPED_TREES = [
+    *(f"{member}/src" for member in MEMBERS),
+    "src",
+    "tasks",
+    "benchmarks",
+    "nab-project/tests/data/backends",
+]
 
-# Only the Pyright environment installs Nox and the property test dependencies.
-_PYRIGHT_ONLY = {
-    "noxfile.py",
-    "nab-project/test-support/nab_test_support/property_budgets.py",
-}
-_PYRIGHT = nox.project.load_toml(ROOT / "pyproject.toml")["tool"]["pyright"]
+# These scripts also run through the checkers that do not install pytest.
 TYPED_SCRIPTS = [
-    path
-    for path in _PYRIGHT["include"]
-    if path.endswith((".py", ".pyi")) and path not in _PYRIGHT_ONLY
+    "docs/conf.py",
+    "nab-candidates/tests/test_solver_only.py",
+    "nab-index/tests/cache/atomic_fd_checks.py",
+    "nab-index/tests/http_backend_install_checks.py",
+    "nab-project/test-support/nab_test_support/archives.py",
+    "nab-project/test-support/nab_test_support/coordinator.py",
+    "nab-project/test-support/nab_test_support/lockfiles.py",
+    "nab-project/tests/packaging_provider.py",
+    "nab-project/tests/retrieval/test_project_fetch_port.py",
+    "nab-provider/tests/diagnostics/priority_conflict_case.py",
+    "nab-provider/tests/selection/test_version_candidate_integration.py",
+    "nab-provider/tests/test_provider_imports.py",
+    "nab-resolver/tests/ranges/range_hash_seed_checks.py",
+    "tests/_dispatch_fixture.py",
+    "tests/_hidden_backend.py",
+    "tests/cli_bijection.py",
+    "tests/console_shutdown_check.py",
+    "tests/dispatch_order_check.py",
+    "tests/entry_import_failure.py",
+    "tests/lazy_import_checks.py",
+    "tests/native_install_checks.py",
 ]
 CHECKED = [*TYPED_TREES, *TYPED_SCRIPTS]
 

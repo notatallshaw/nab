@@ -1,5 +1,6 @@
 import pytest
 
+from nab_project import lockfile
 from nab_project.lockfile.model import TargetLock
 from nab_provider.requirements.declarations import DependencyDeclaration
 
@@ -25,8 +26,7 @@ def test_deprecated_lockfile_import() -> None:
     assert OldTargetLock is TargetLock
 
 
-def test_unknown_lockfile_attribute() -> None:
-    from nab_project import lockfile
-
+@pytest.mark.parametrize("name", ["unknown", "targetlock"])
+def test_unknown_lockfile_attribute(name: str) -> None:
     with pytest.raises(AttributeError):
-        _ = lockfile.unknown
+        getattr(lockfile, name)
