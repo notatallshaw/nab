@@ -789,8 +789,8 @@ def require_artifact_hashes(lock_input: LockInput) -> None:
         for pin in lock.pins.values():
             if not isinstance(pin, IndexPin):
                 continue
-            artefacts = (*pin.wheels, *((pin.sdist,) if pin.sdist is not None else ()))
-            for artefact in artefacts:
+
+            for artefact in pin.artifacts:
                 if not artefact.hashes:
                     msg = f"{pin.name}: artefact {artefact.filename!r} has no hash"
                     raise MissingHashError(msg)

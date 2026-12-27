@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = ("nab_project.lockfile.model",)
+__lazy_modules__ = ("hashlib", "nab_index.digest", "nab_project.lockfile.model")
 
 import hashlib
 from collections import defaultdict
@@ -17,12 +17,16 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_index.atomic import atomic_write_text
+from nab_index.digest import is_hex_digest
 from nab_index.file_urls import is_file_url, parse_file_url
+from nab_provider.index.hashes import ACCEPTED_HASH_ALGORITHMS
 
 from ... import toml_io, toml_writer
+from ..._hashes import file_hexdigest
 from ...paths import relative_lock_path
 from ..errors import LockValidationError
 from ..evidence import (
+    LockConsistencyError,
     content_digest,
     make_validation_record,
     read_validation_record,
@@ -65,6 +69,33 @@ class _RowSelection(NamedTuple):
     mutable: tuple[int, ...]
 
 
+def _valid_local_digest(algorithm: str, digest: str) -> bool:
+    """Check the exact number of hex digits required by the named algorithm."""
+    return (
+        algorithm in ACCEPTED_HASH_ALGORITHMS
+        and len(digest) == 2 * hashlib.new(algorithm).digest_size
+        and is_hex_digest(digest)
+    )
+
+
+def _record_local_file(
+    files: dict[str, str], name: str, identity: tuple[str, str]
+) -> None:
+    """Keep one digest per local path, including shared archives."""
+    algorithm, digest = identity
+    if not _valid_local_digest(algorithm, digest):
+        msg = f"invalid {algorithm} digest for local file {name!r}"
+        raise LockValidationError(msg)
+
+    saved = f"{algorithm}:{digest}"
+    if files.setdefault(name, saved) != saved:
+        msg = (
+            f"conflicting hashes for local file {name!r}. "
+            "Check that every reference uses the same file and hash algorithm."
+        )
+        raise LockValidationError(msg)
+
+
 def _saved_artifacts(lock: LockInput, base: Path) -> tuple[dict[str, str], bool]:
     """Retain local file digests and identify locks eligible for remote-index reuse."""
     files: dict[str, str] = {}
@@ -73,18 +104,14 @@ def _saved_artifacts(lock: LockInput, base: Path) -> tuple[dict[str, str], bool]
 
     for target in lock.targets.values():
         for pin in target.pins.values():
-            if isinstance(pin, IndexPin):
-                artifacts = (*pin.wheels, *((pin.sdist,) if pin.sdist else ()))
-            else:
+            if not isinstance(pin, IndexPin):
                 reusable = False
                 if isinstance(pin, ArchivePin) and is_file_url(pin.url):
-                    algorithm, digest = pin.primary_digest
-                    files[relative_lock_path(parse_file_url(pin.url), base)] = (
-                        f"{algorithm}:{digest}"
-                    )
+                    name = relative_lock_path(parse_file_url(pin.url), base)
+                    _record_local_file(files, name, pin.primary_digest)
                 continue
 
-            for artifact in artifacts:
+            for artifact in pin.artifacts:
                 # Resolved targets can share the same artifact instance.
                 if id(artifact) in seen:
                     continue
@@ -94,15 +121,15 @@ def _saved_artifacts(lock: LockInput, base: Path) -> tuple[dict[str, str], bool]
                 path = artifact.local_path
                 if path is None and is_file_url(artifact.url):
                     path = parse_file_url(artifact.url)
-                if path is not None:
-                    algorithm, digest = artifact.primary_digest
-                    files[relative_lock_path(path, base)] = f"{algorithm}:{digest}"
 
-                if path is not None or urlsplit(artifact.url).scheme not in (
-                    "https",
-                    "http",
-                ):
+                if path is not None:
+                    _record_local_file(
+                        files, relative_lock_path(path, base), artifact.primary_digest
+                    )
                     reusable = False
+                elif urlsplit(artifact.url).scheme not in ("https", "http"):
+                    reusable = False
+
     return files, reusable
 
 
@@ -325,9 +352,20 @@ def _members(row: Mapping[str, object]) -> frozenset[tuple[str, str]]:
 class _DecodedSolution(NamedTuple):
     requires_python: SpecifierSet
     reusable: bool
-    local_files: dict[str, str]
+    local_files: dict[str, tuple[str, str]]
     targets: tuple[_SavedTarget, ...]
     known_packages: frozenset[str]
+
+
+def _local_digest(name: str, value: object) -> tuple[str, str]:
+    """Decode the native algorithm and digest before reading any local files."""
+    raw = _text(value, f"native lock digest for {name!r}")
+    algorithm, _, digest = raw.lower().partition(":")
+    if not _valid_local_digest(algorithm, digest):
+        msg = f"invalid native lock digest for {name!r}. Regenerate the lock."
+        raise LockConsistencyError(msg)
+
+    return algorithm, digest
 
 
 def decode_native_solution(
@@ -343,10 +381,7 @@ def decode_native_solution(
     paths = toml_io.require_table(
         solution.get("local-files"), "native lock local-files"
     )
-    local_files = {
-        name: _text(digest, f"native lock digest for {name!r}")
-        for name, digest in paths.items()
-    }
+    local_files = {name: _local_digest(name, digest) for name, digest in paths.items()}
     requires_python = SpecifierSet(
         _text(solution.get("requires-python"), "native lock requires-python")
     )
@@ -424,16 +459,10 @@ class NativeSolution:
 
     def verify_files(self, directory: Path) -> None:
         """Read each mutable artifact and check the digest recorded at lock time."""
-        for name, saved in self._local_files.items():
-            algorithm, expected = saved.split(":", 1)
-            digest = hashlib.new(algorithm)
-            with (directory / name).open("rb") as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(block)
-
-            if digest.hexdigest() != expected:
+        for name, (algorithm, expected) in self._local_files.items():
+            if file_hexdigest(directory / name, algorithm) != expected:
                 msg = f"local artifact changed: {name}"
-                raise ValueError(msg)
+                raise LockConsistencyError(msg)
 
     def _matching(
         self, target: ResolveTarget, members: Collection[tuple[str, str]]
