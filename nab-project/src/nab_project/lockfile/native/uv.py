@@ -46,10 +46,10 @@ from .saved import uv_project_identity, write_native_document
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
-    from typing import TypedDict
 
     from packaging.pylock import Package, PackageArchive, PackageSdist, PackageWheel
     from packaging.requirements import Requirement
+    from typing_extensions import NotRequired, Required, TypedDict
 
     from nab_provider.sources.model import LocalSource
 
@@ -58,7 +58,8 @@ if TYPE_CHECKING:
 
     _UvArtifact = dict[str, str | int | None]
 
-    class _UvRequirementOptions(TypedDict, total=False):
+    class _UvRequirement(TypedDict, total=False, closed=True):
+        name: Required[str]
         specifier: str
         path: str
         url: str
@@ -67,17 +68,12 @@ if TYPE_CHECKING:
         editable: str
         virtual: str
 
-    class _UvRequirement(_UvRequirementOptions):
-        name: str
-
-    class _UvReferenceOptions(TypedDict, total=False):
+    class _UvReference(TypedDict, total=False, closed=True):
+        name: Required[str]
         version: str
         source: dict[str, str]
         extra: list[str]
         marker: str
-
-    class _UvReference(_UvReferenceOptions):
-        name: str
 
     _UvMetadata = TypedDict(
         "_UvMetadata",
@@ -87,13 +83,19 @@ if TYPE_CHECKING:
             "requires-dev": dict[str, list[_UvRequirement]],
         },
         total=False,
+        closed=True,
     )
+
+    class _UvFiles(TypedDict):
+        source: dict[str, str]
+        sdist: NotRequired[_UvArtifact]
+        wheels: NotRequired[list[_UvArtifact]]
+
+    class _UvDistribution(_UvFiles, closed=True): ...
 
     _UvPackageOptions = TypedDict(
         "_UvPackageOptions",
         {
-            "sdist": _UvArtifact,
-            "wheels": list[_UvArtifact],
             "dependencies": list[_UvReference],
             "optional-dependencies": dict[str, list[_UvReference]],
             "dev-dependencies": dict[str, list[_UvReference]],
@@ -103,10 +105,7 @@ if TYPE_CHECKING:
         total=False,
     )
 
-    class _UvDistribution(_UvPackageOptions):
-        source: dict[str, str]
-
-    class _UvPackage(_UvDistribution):
+    class _UvPackage(_UvFiles, _UvPackageOptions, closed=True):
         name: str
         version: str
 

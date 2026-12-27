@@ -46,9 +46,8 @@ from .scalars import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from typing import TypedDict
 
-    from typing_extensions import Unpack
+    from typing_extensions import TypedDict, Unpack
 
     class EnvironmentAxes(TypedDict, total=False):
         """The single target's optional Python, platform, and implementation."""
@@ -57,7 +56,7 @@ if TYPE_CHECKING:
         platform: object
         implementation: str
 
-    class _PlatformOptions(TypedDict, total=False):
+    class _PlatformOptions(TypedDict, total=False, closed=True):
         libc: Libc
         runs_on_libc: tuple[int, int] | None
         runs_on_macos: tuple[int, int] | None

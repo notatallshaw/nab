@@ -43,11 +43,11 @@ from .scalars import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from datetime import datetime
-    from typing import TypedDict
 
     from packaging.requirements import Requirement
+    from typing_extensions import TypedDict
 
-    class _OverridePolicy(TypedDict, total=False):
+    class _OverridePolicy(TypedDict, total=False, closed=True):
         """Constructor arguments shared by package and index overrides."""
 
         dist_policy: DistPolicy
