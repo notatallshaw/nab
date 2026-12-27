@@ -23,7 +23,8 @@ class CandidateTokenRange(Range[int]):
     @override
     def singleton(cls, version: int) -> Range[int]:
         """Return the cell for one token, including a decision on the trail."""
-        return Range.between(version, version + 1)
+        # The integer membership cache recognizes plain Range instances.
+        return Range(((version, True, version + 1, False),))
 
     @classmethod
     @override
@@ -32,7 +33,7 @@ class CandidateTokenRange(Range[int]):
         ordered = iter(sorted(set(versions)))
         start = next(ordered, None)
         if start is None:
-            return Range.empty()
+            return Range()
 
         runs = []
         end = start

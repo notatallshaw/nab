@@ -107,6 +107,16 @@ CandidateType = TypeVar("CandidateType", bound=VersionCandidate)
 CandidateDataType = TypeVar(
     "CandidateDataType", bound="DependencyMetadata[VersionRange, Requirement]"
 )
+
+if TYPE_CHECKING:
+    _CandidateOrder = tuple[
+        tuple[CandidateType, ...],
+        VersionRange,
+        bool | None,
+        Hashable,
+        tuple[CandidateType, ...],
+    ]
+
 _FULL_VERSION_RANGE = VersionRange.full()
 _PARSED_VERSIONS = VersionRange.full(admit_arbitrary=False)
 
@@ -117,16 +127,8 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
     def __init__(self, *, unavailable_reason: str) -> None:
         """Start one empty snapshot and its unavailable-read explanation."""
         self.candidates: dict[str, tuple[CandidateType, ...]] = {}
-        self._orders: dict[
-            tuple[str, bool],
-            tuple[
-                tuple[CandidateType, ...],
-                VersionRange,
-                bool | None,
-                Hashable,
-                tuple[CandidateType, ...],
-            ],
-        ] = {}
+        self._default_orders: dict[str, _CandidateOrder[CandidateType]] = {}
+        self._restricted_orders: dict[str, _CandidateOrder[CandidateType]] = {}
         self.facts: dict[CandidateType, CandidateDataType | None] = {}
         self.unavailable: set[CandidateType] = set()
         self.missing_listings: set[str] = set()
@@ -271,20 +273,23 @@ class VersionCandidateCatalogue(ABC, Generic[CandidateType, CandidateDataType]):
         choices = self.choices(package)
         prereleases = self.candidate_prereleases(package)
         revision = self.candidate_order_revision(package)
+
         # Backtracking replaces a narrowed range without evicting the usual order.
-        key = package, allowed == _FULL_VERSION_RANGE
-        cached = self._orders.get(key)
-        if (
-            cached is not None
-            and cached[0] is choices
-            and cached[1] == allowed
-            and cached[2] is prereleases
-            and cached[3] == revision
-        ):
-            return cached[4]
+        unrestricted = allowed == _FULL_VERSION_RANGE
+        orders = self._default_orders if unrestricted else self._restricted_orders
+        cached = orders.get(package)
+        if cached is not None:
+            listing, previous, policy, previous_revision, result = cached
+            if (
+                listing is choices
+                and policy is prereleases
+                and previous_revision == revision
+                and (unrestricted or previous is allowed or previous == allowed)
+            ):
+                return result
 
         result = tuple(self.order_candidates(package, allowed, choices))
-        self._orders[key] = choices, allowed, prereleases, revision, result
+        orders[package] = choices, allowed, prereleases, revision, result
         return result
 
     @abstractmethod
