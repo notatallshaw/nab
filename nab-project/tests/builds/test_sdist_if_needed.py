@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import NoReturn
 
 import pytest
-from packaging.pylock import Pylock
+from packaging.pylock import PackageSdist, PackageWheel, Pylock
 from packaging.ranges import VersionRange
 from packaging.requirements import Requirement
 from packaging.version import Version
@@ -21,6 +22,7 @@ from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.overrides import IndexOverride
 from nab_provider.policy import DistPolicy, MetadataPolicy
 from nab_provider.provider import Provider
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import (
@@ -99,23 +101,22 @@ def test_matrix_artifact_selection(tags: tuple[str, ...], needs_sdist: bool) -> 
     lock = _lock([*(_wheel(tag=tag) for tag in tags), _sdist()])
     (package,) = lock.packages
     assert (package.sdist is not None) is needs_sdist
-    assert {wheel.name for wheel in package.wheels or ()} == {
-        f"demo-1.0-{tag}.whl" for tag in tags
-    }
+    wheel_names = {f"demo-1.0-{tag}.whl" for tag in tags}
+    assert {wheel.name for wheel in package.wheels or ()} == wheel_names
 
     for target in (_LINUX, _WINDOWS):
-        selected = list(
-            lock.select(
-                environment=target.marker_env,
-                tags=target.tags.ordered,
-            )
+        ((selected, artifact),) = lock.select(
+            environment=marker_environment(target.marker_env), tags=target.tags.ordered
         )
-        assert len(selected) == 1
-        _, artifact = selected[0]
-        if any(target.tags.accepts(f"demo-1.0-{tag}.whl") for tag in tags):
-            assert artifact.name.endswith(".whl")
+
+        assert selected == package
+        compatible = {name for name in wheel_names if target.tags.accepts(name)}
+        if compatible:
+            assert isinstance(artifact, PackageWheel)
+            assert artifact.name in compatible
         else:
-            assert artifact.name.endswith(".tar.gz")
+            assert isinstance(artifact, PackageSdist)
+            assert artifact.name == "demo-1.0.tar.gz"
 
 
 def test_only_targets_needing_the_dependency_require_wheels() -> None:
@@ -322,7 +323,7 @@ def test_unused_source_does_not_need_hashes() -> None:
 def test_failed_coverage_proof_keeps_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def exhaust_budget(*_args: object, **_kwargs: object) -> bool:
+    def exhaust_budget(left: VersionRange, right: VersionRange) -> NoReturn:
         """Simulate exhaustion during version-range comparison."""
         raise RecursionError("coverage comparison")
 

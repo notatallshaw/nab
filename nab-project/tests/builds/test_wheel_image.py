@@ -25,6 +25,7 @@ from ..data.backends.wheels import make_installable_wheel
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from typing import IO, Literal
 
 
 @pytest.fixture
@@ -86,12 +87,14 @@ def test_builds_get_private_installations(
     def metadata_only(
         self: zipfile.ZipFile,
         name: str | zipfile.ZipInfo,
-        *args: object,
-        **kwargs: object,
-    ) -> object:
+        mode: Literal["r", "w"] = "r",
+        pwd: bytes | None = None,
+        *,
+        force_zip64: bool = False,
+    ) -> IO[bytes]:
         member = name.filename if isinstance(name, zipfile.ZipInfo) else name
         assert not member.startswith("backend/")
-        return read(self, name, *args, **kwargs)
+        return read(self, name, mode, pwd, force_zip64=force_zip64)
 
     monkeypatch.setattr(zipfile.ZipFile, "open", metadata_only)
     assert _install(wheel, second, cache)
