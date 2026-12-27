@@ -16,8 +16,8 @@ from nab._commands import lock as _lock
 from nab.cli import run
 from nab_project import toml_io, toml_writer
 from nab_project.lockfile.policy import LockPolicy
+from nab_test_support.lockfiles import nab_settings, wheels
 
-from ._lockfile import nab_settings, wheels
 from .lock_registry import Registry
 
 if TYPE_CHECKING:

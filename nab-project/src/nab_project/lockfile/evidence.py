@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
     from typing_extensions import NotRequired
 
+    from nab_candidates.records import Record
     from nab_provider.targets.model import ResolveTarget
 
     from ..inputs import ResolveInputs
@@ -156,7 +157,9 @@ _OVERRIDE_DEFAULTS = {
     "uploaded_prior_to": None,
     "uploaded_prior_to_disabled": False,
 }
-_RECORD_DEFAULTS: dict[type, dict[str, object]] = {
+
+# IndexConfig inherits from the separate record class in nab-index.
+_RECORD_DEFAULTS: dict[type[Record | IndexConfig], dict[str, object]] = {
     ArchiveSource: {"name": _REQUIRED, "url": _REQUIRED, "cache_built_metadata": False},
     ConflictMember: {"kind": _REQUIRED, "name": _REQUIRED},
     ConflictSet: {"members": _REQUIRED, "policy": ConflictPolicy.AT_MOST_ONE},
@@ -206,7 +209,7 @@ _RECORD_DEFAULTS: dict[type, dict[str, object]] = {
 
 
 def _validation_fields(
-    record: object, defaults: Mapping[str, object]
+    record: Record | IndexConfig, defaults: Mapping[str, object]
 ) -> dict[str, object]:
     """Omit options that have the same meaning as an absent field."""
     fields = {}

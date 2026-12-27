@@ -22,9 +22,9 @@ from nab_provider.testing import make_coordinator as make_provider_coordinator
 from nab_provider.testing import make_metadata, make_sdist, make_wheel
 from nab_test_support.archives import build_tarball
 from nab_test_support.coordinator import make_coordinator
+from nab_test_support.lockfiles import tables
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
-from ._lockfile import tables
 
 if TYPE_CHECKING:
     from pathlib import Path

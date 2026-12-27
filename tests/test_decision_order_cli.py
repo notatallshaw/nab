@@ -13,8 +13,7 @@ import pytest
 from nab.cli import run
 from nab_project import toml_io
 from nab_provider.testing import make_coordinator, make_metadata, make_wheel
-
-from ._lockfile import pins
+from nab_test_support.lockfiles import pins
 
 if TYPE_CHECKING:
     from nab_index.http.transport import AsyncHttpTransport

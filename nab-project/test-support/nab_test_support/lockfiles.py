@@ -1,4 +1,4 @@
-"""Typed checks for the TOML structures written and edited by command tests."""
+"""Read and edit the original TOML tables in saved lock and project tests."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from packaging.pylock import Pylock
 
 from nab_project import toml_io
+from nab_provider.requirements.project import require_string_list
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -25,25 +26,33 @@ def table(document: Table, *keys: str) -> Table:
 
 
 def tables(document: Table, key: str) -> list[Table]:
+    """Collect the original rows, preserving the order in the document."""
     entries = document[key]
-    assert isinstance(entries, list)
+    if not isinstance(entries, list):
+        msg = f"{key} must be an array of tables"
+        raise TypeError(msg)
 
     return [toml_io.require_table(entry, key) for entry in entries]
 
 
-def strings(document: Table, key: str) -> list[str]:
-    values = document[key]
-    assert isinstance(values, list)
-    assert all(isinstance(value, str) for value in values)
+def only_table(document: Table, key: str) -> Table:
+    """Require a single row before changing it in the original document."""
+    (row,) = tables(document, key)
+    return row
 
-    return values
+
+def strings(document: Table, key: str) -> list[str]:
+    """Read an array of strings from the document."""
+    return require_string_list(document[key], key)
 
 
 def nab_settings(document: Table, *keys: str) -> Table:
+    """Find a table under the nab settings or provenance block."""
     return table(document, "tool", "nab", *keys)
 
 
 def command_line(document: Table) -> list[str]:
+    """Read the command recorded when the lock was created."""
     return strings(nab_settings(document), "command-line")
 
 
@@ -53,8 +62,13 @@ def pins(document: Table, key: str = "packages") -> dict[str, str]:
     for package in tables(document, key):
         name = package["name"]
         version = package["version"]
-        assert isinstance(name, str)
-        assert isinstance(version, str)
+        if not isinstance(name, str) or not isinstance(version, str):
+            msg = f"{key} requires a string name and version"
+            raise TypeError(msg)
+        if name in result:
+            msg = f"expected one pin for {name}, found another"
+            raise ValueError(msg)
+
         result[name] = version
     return result
 
@@ -63,5 +77,8 @@ def wheels(path: Path) -> Iterator[PackageWheel]:
     """Require wheels for every package selected from the test index."""
     lock = Pylock.from_dict(toml_io.load_path(path))
     for package in lock.packages:
-        assert package.wheels
+        if not package.wheels:
+            msg = f"missing wheels for {package.name}"
+            raise ValueError(msg)
+
         yield from package.wheels
