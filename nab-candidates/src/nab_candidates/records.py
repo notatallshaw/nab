@@ -140,4 +140,5 @@ def replace_record(value: _RecordType, /, **changes: object) -> _RecordType:
         if name not in changes:
             changes[name] = getattr(value, name)
 
+    # pyrefly: ignore[no-any-return-explicit] - 1.5.3 infers bare type.
     return type(value)(**changes)

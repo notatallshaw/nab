@@ -738,9 +738,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self.term_range_keepalive: list[RangeProtocol[VersionType]] = []
 
         self.incompatibilities: list[Incompatibility[PackageType, VersionType]] = []
-        self.package_to_incompatibilities: defaultdict[object, list[int]] = defaultdict(
-            list
-        )
+        self.package_to_incompatibilities = defaultdict[object, list[int]](list)
 
         # Per clause, the trail entry whose package contradicted one of its
         # terms, that entry's trail index, and the contradiction epoch it was
