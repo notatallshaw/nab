@@ -27,9 +27,14 @@ def test_checker_settings_cover_every_shipped_tree() -> None:
 
 def test_nox_checks_shipped_modules_and_standalone_scripts() -> None:
     commands = noxfile.TYPE_CHECKERS
-    scripts = {"tasks", "tests/cli_bijection.py"}
+    scripts = {
+        "benchmarks/project/compare.py",
+        "benchmarks/project/universal_scenarios.py",
+        "benchmarks/project/universal_summary.py",
+        "tests/cli_bijection.py",
+    }
     for checker in ("mypy", "pyrefly", "zuban"):
-        assert TREES | scripts <= set(commands[checker])
+        assert TREES | {"tasks"} | scripts <= set(commands[checker])
 
     # Directory discovery in ty skips shipped _build packages.
     files = {
@@ -38,4 +43,4 @@ def test_nox_checks_shipped_modules_and_standalone_scripts() -> None:
         for path in (REPO_ROOT / tree).rglob("*")
         if path.suffix in {".py", ".pyi"}
     }
-    assert files | {"tests/cli_bijection.py"} <= set(commands["ty"])
+    assert files | scripts <= set(commands["ty"])

@@ -40,15 +40,14 @@ def _fromisoformat_value(value: str) -> str:
         message = f"Invalid benchmark datetime: {value!r}"
         raise ValueError(message)
 
-    date = match.group("date")
     time = match.group("time")
     if time is None:
-        return date
+        return value
 
     fraction = match.group("fraction")
     normalized_fraction = "" if fraction is None else "." + fraction[:6].ljust(6, "0")
     offset = _normalize_offset(match.group("offset"))
-    return f"{date}{time}{normalized_fraction}{offset}"
+    return f"{match['date']}{time}{normalized_fraction}{offset}"
 
 
 def parse_datetime(value: str) -> datetime:

@@ -13,8 +13,9 @@ from ._shared.source import SourceState, same_clean_source
 from ._shared.universal_result import (
     MANIFEST_FILENAME,
     RESULT_SCHEMA_VERSION,
+    UniversalResult,
     is_portable_scenario_name,
-    result_is_accepted,
+    meets_expectations,
     result_is_well_formed,
 )
 
@@ -45,11 +46,13 @@ def authoritative_result_paths(
         return None
     if (
         not isinstance(manifest, dict)
-        or manifest.get("benchmark_schema") != RESULT_SCHEMA_VERSION
+        or type(manifest.get("benchmark_schema")) is not int
+        or manifest["benchmark_schema"] != RESULT_SCHEMA_VERSION
         or manifest.get("run_kind") != "full"
         or manifest.get("complete") is not True
     ):
         return None
+
     commit = manifest.get("commit")
     source = manifest.get("source")
     available = manifest.get("available_scenarios")
@@ -91,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             print("No universal/ result directory found.", file=sys.stderr)
             return 1
         target_dir = candidates[-1]
+
     authoritative = authoritative_result_paths(target_dir)
     if authoritative is None:
         print(
@@ -99,26 +103,29 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
     paths, manifest_commit, manifest_source = authoritative
-    records: list[tuple[Path, dict]] = []
+    records: list[UniversalResult] = []
     for path in paths:
         try:
             data = read_benchmark_json(path)
         except (OSError, ValueError):
+            data = None
+
+        if not result_is_well_formed(data):
             print(f"Invalid universal result: {path}", file=sys.stderr)
             return 1
-        if not isinstance(data, dict) or not result_is_well_formed(data):
-            print(f"Invalid universal result: {path}", file=sys.stderr)
-            return 1
+
         input_data = data["input"]
         if (
-            input_data.get("scenario") != path.stem
-            or input_data.get("commit") != manifest_commit
-            or input_data.get("source") != manifest_source
+            input_data["scenario"] != path.stem
+            or input_data["commit"] != manifest_commit
+            or input_data["source"] != manifest_source
         ):
             print(f"Universal result provenance mismatch: {path}", file=sys.stderr)
             return 1
-        records.append((path, data))
+
+        records.append(data)
 
     print(f"Results from {target_dir.relative_to(RESULTS_DIR.parent)}\n")
     print(
@@ -129,25 +136,23 @@ def main(argv: list[str] | None = None) -> int:
     checked = 0
     inconsistent = 0
     unexpected_failures = 0
-    for path, data in records:
-        s = data["stats"]
-        reason = data.get("reason", "")
-        result = data.get("result") or {}
-        timed_out = result.get("timed_out", False)
-        success = result.get("success") is True
-        accepted = result_is_accepted(data)
-        expected_failure = accepted and result.get("expected_failure") is True
-        if timed_out:
+    for record in records:
+        stats = record["stats"]
+        outcome = record["result"]
+        accepted = meets_expectations(record)
+
+        if outcome["timed_out"]:
             suffix = " (TIMEOUT)"
-        elif expected_failure:
+        elif outcome["expected_failure"]:
             suffix = " (EXPECTED FAIL)"
-        elif accepted and success:
+        elif accepted:
             suffix = ""
         else:
             suffix = " (FAIL)"
         if not accepted:
             unexpected_failures += 1
-        lock_consistent = result.get("lock_consistent")
+
+        lock_consistent = outcome["lock_consistent"]
         if lock_consistent is None:
             lock_cell = "-"
         elif lock_consistent:
@@ -157,17 +162,19 @@ def main(argv: list[str] | None = None) -> int:
             lock_cell = "BAD"
             checked += 1
             inconsistent += 1
+
         print(
-            f"| {path.stem}{suffix}"
-            f" | {s['tuples_total']}"
-            f" | {s['tuples_ok']}"
-            f" | {s['merged_packages']}"
-            f" | {s['diverging_packages']}"
+            f"| {record['input']['scenario']}{suffix}"
+            f" | {stats['tuples_total']}"
+            f" | {stats['tuples_ok']}"
+            f" | {stats['merged_packages']}"
+            f" | {stats['diverging_packages']}"
             f" | {lock_cell}"
-            f" | {s['decisions_total']}"
-            f" | {s['wall_time_seconds']:.2f}"
-            f" | {reason} |"
+            f" | {stats['decisions_total']}"
+            f" | {stats['wall_time_seconds']:.2f}"
+            f" | {record['reason']} |"
         )
+
     print(
         f"\nlock consistency: {checked - inconsistent}/{checked} successful locks "
         f"reproduce every tuple's solution"

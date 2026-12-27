@@ -24,13 +24,12 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if sys.version_info >= (3, 11):
     import tomllib
 else:
-    # nab pins py>=3.10 but the import fallback matches scenarios.py
-    import tomli as tomllib  # type: ignore[no-redef] # pragma: no cover
+    import tomli as tomllib
 
 
 from packaging.pylock import Pylock, PylockSelectError
@@ -50,9 +49,11 @@ from nab_project.resolve import (
     build_lock_input,
     resolve_with_coordinator,
 )
+from nab_project.toml_io import require_table
 from nab_provider.overrides import PackageOverride
 from nab_provider.provider import ResolutionStrategy
 from nab_provider.ranges import VersionRange
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.matrix import Matrix
 from nab_provider.targets.tags import PlatformSpec
 from nab_resolver.errors import ResolutionTerminatedError
@@ -68,8 +69,11 @@ from ._shared.universal_result import (
     is_dependency_table,
     is_package_specifier_table,
     is_portable_scenario_name,
+    is_string_list,
+    meets_expectations,
     result_is_accepted,
     result_is_well_formed,
+    result_statistics,
 )
 
 if TYPE_CHECKING:
@@ -77,6 +81,14 @@ if TYPE_CHECKING:
 
     from nab_project.lockfile.model import LockInput
     from nab_project.resolve import TargetResult
+    from nab_provider.targets.model import ResolveTarget
+
+    from ._shared.universal_result import (
+        MergedPin,
+        ScenarioInput,
+        TargetRecord,
+        UniversalResult,
+    )
 
 BENCHMARKS_DIR = Path(__file__).parent
 SCENARIOS_DIR = BENCHMARKS_DIR / "scenarios"
@@ -158,7 +170,8 @@ def _target_lock_disagreement(
     """Compare installed versions and files with this target's resolved lock."""
     if tr.lock is None:
         return "no target lock to compare"
-    environment = dict(tr.target.marker_env)
+
+    environment = marker_environment(tr.target.marker_env)
     tags = tr.target.tags.ordered
     try:
         packages = list(pylock.select(environment=environment, tags=tags))
@@ -299,68 +312,161 @@ def _dependency_overrides(
     return tuple(overrides.values())
 
 
-def validate_scenario(scenario_name: str, scenario: dict) -> ResolveInputs:
-    """Validate a universal scenario and prepare its resolver inputs."""
-    _validate_scenario_names([scenario_name])
-    unknown = sorted(set(scenario) - UNIVERSAL_SCENARIO_KEYS)
+class PreparedScenario(NamedTuple):
+    """The settings used for both the cache lookup and the solve."""
+
+    settings: ScenarioInput
+    config: ResolveInputs
+    targets: list[ResolveTarget]
+
+
+def _strings(scenario: Mapping[str, object], name: str, key: str) -> list[str]:
+    entries = scenario.get(key, [])
+    if not is_string_list(entries, allow_empty=True):
+        msg = f"{name}: {key} must be a list of strings"
+        raise TypeError(msg)
+
+    return entries
+
+
+def _flag(
+    scenario: Mapping[str, object], name: str, key: str, *, default: bool = False
+) -> bool:
+    value = scenario.get(key, default)
+    if type(value) is not bool:
+        msg = f"{name}: {key} must be a boolean"
+        raise TypeError(msg)
+
+    return value
+
+
+def _text(scenario: Mapping[str, object], name: str, key: str) -> str:
+    value = scenario.get(key, "")
+    if not isinstance(value, str):
+        msg = f"{name}: {key} must be a string"
+        raise TypeError(msg)
+
+    return value
+
+
+def _validate_platforms(name: str, platforms: list[str]) -> None:
+    seen: set[str] = set()
+    for platform in platforms:
+        if platform in seen:
+            msg = f"{name}: platforms has duplicate entry: {platform!r}"
+            raise ValueError(msg)
+
+        seen.add(platform)
+
+
+def prepare_scenario(
+    name: str, scenario: Mapping[str, object], commit: str, source: SourceState
+) -> PreparedScenario:
+    """Validate one scenario before the runner opens any result files."""
+    _validate_scenario_names([name])
+    unknown = sorted(scenario.keys() - UNIVERSAL_SCENARIO_KEYS)
     if unknown:
-        msg = f"{scenario_name}: unknown scenario setting(s): {', '.join(unknown)}"
+        msg = f"{name}: unknown scenario setting(s): {', '.join(unknown)}"
         raise ValueError(msg)
+
     for key in ("python", "platforms", "requirements"):
         if key not in scenario:
-            msg = f"{scenario_name}: missing required setting {key!r}"
+            msg = f"{name}: missing required setting {key!r}"
             raise ValueError(msg)
-    if not isinstance(scenario["python"], str) or not scenario["python"]:
-        msg = f"{scenario_name}: python must be a non-empty string"
+
+    python_spec = scenario["python"]
+    if not isinstance(python_spec, str) or not python_spec:
+        msg = f"{name}: python must be a non-empty string"
         raise TypeError(msg)
-    for key in ("platforms", "requirements", "constraints"):
-        value = scenario.get(key, [])
-        if not isinstance(value, list) or not all(
-            isinstance(item, str) and item for item in value
-        ):
-            msg = f"{scenario_name}: {key} must be a list of strings"
-            raise TypeError(msg)
-    if not scenario["platforms"] or not scenario["requirements"]:
-        msg = f"{scenario_name}: platforms and requirements cannot be empty"
+
+    platforms = _strings(scenario, name, "platforms")
+    requirements = _strings(scenario, name, "requirements")
+    constraints = _strings(scenario, name, "constraints")
+    if not platforms or not requirements:
+        msg = f"{name}: platforms and requirements cannot be empty"
         raise ValueError(msg)
-    seen_platforms: set[str] = set()
-    for platform in scenario["platforms"]:
-        if platform in seen_platforms:
-            msg = f"{scenario_name}: platforms has duplicate entry: {platform!r}"
-            raise ValueError(msg)
-        seen_platforms.add(platform)
-    for key in ("align_across_tuples", "skip_on_fail", "expect_conflict"):
-        if key in scenario and type(scenario[key]) is not bool:
-            msg = f"{scenario_name}: {key} must be a boolean"
-            raise TypeError(msg)
-    for key in ("datetime", "reason"):
-        if key in scenario and not isinstance(scenario[key], str):
-            msg = f"{scenario_name}: {key} must be a string"
-            raise TypeError(msg)
-    python_order = scenario.get("python_order", "asc")
-    if python_order not in {"asc", "desc"}:
-        msg = f"{scenario_name}: python_order must be 'asc' or 'desc'"
+
+    _validate_platforms(name, platforms)
+    align = _flag(scenario, name, "align_across_tuples", default=True)
+    skip_on_fail = _flag(scenario, name, "skip_on_fail")
+    expect_conflict = _flag(scenario, name, "expect_conflict")
+    cutoff = _text(scenario, name, "datetime")
+    reason = _text(scenario, name, "reason")
+    order = scenario.get("python_order", "asc")
+    if not isinstance(order, str) or order not in {"asc", "desc"}:
+        msg = f"{name}: python_order must be 'asc' or 'desc'"
         raise ValueError(msg)
-    resolution = scenario.get("resolution_strategy", "highest")
+
+    strategy = scenario.get("resolution_strategy", "highest")
     try:
-        ResolutionStrategy(resolution)
+        resolution = ResolutionStrategy(strategy)
     except (TypeError, ValueError) as exc:
-        msg = f"{scenario_name}: unknown resolution_strategy {resolution!r}"
+        msg = f"{name}: unknown resolution_strategy {strategy!r}"
         raise ValueError(msg) from exc
 
-    cutoff = scenario.get("datetime")
-    return ResolveInputs(
-        constraints=tuple(scenario.get("constraints", ())),
+    config = ResolveInputs(
+        resolution=resolution,
+        constraints=tuple(constraints),
         uploaded_prior_to=parse_datetime(cutoff) if cutoff else None,
         package_overrides=(
-            *_metadata_overrides(
-                scenario_name, scenario.get("assume_universal_deps", {})
-            ),
-            *_dependency_overrides(
-                scenario_name, scenario.get("dependency_metadata", {})
-            ),
+            *_metadata_overrides(name, scenario.get("assume_universal_deps", {})),
+            *_dependency_overrides(name, scenario.get("dependency_metadata", {})),
         ),
     )
+    targets = Matrix(
+        python=python_spec,
+        platforms=tuple(PlatformSpec(p) for p in platforms),
+        python_order=order,
+    ).expand()
+    build_policy = enforce_build_policy_for_targets(
+        targets=targets,
+        build_policy=config.build_policy,
+        build_policy_set=False,
+        package_overrides=config.package_overrides,
+        index_overrides=config.index_overrides,
+    )
+    config = config.replace(build_policy=build_policy)
+
+    settings: ScenarioInput = {
+        "benchmark_schema": RESULT_SCHEMA_VERSION,
+        "scenario": name,
+        "commit": commit,
+        "source": source,
+        "python": python_spec,
+        "python_versions": list(
+            dict.fromkeys(target.python_version for target in targets)
+        ),
+        "platforms": platforms,
+        "python_order": order,
+        "requirements": requirements,
+        "align_across_tuples": align,
+        "resolution_strategy": config.resolution.value,
+        "dist_policy": config.dist_policy.value,
+        "build_policy": config.build_policy.value,
+        "trust_unverified_sdist_deps": config.trust_unverified_sdist_deps,
+        "skip_on_fail": skip_on_fail,
+        "reason": reason,
+    }
+    if expect_conflict:
+        settings["expect_conflict"] = True
+    if scenario.get("assume_universal_deps"):
+        settings["assume_universal_deps"] = {
+            rule.name: str(rule.requirement.specifier)
+            for rule in config.package_overrides
+            if rule.assume_universal_deps
+        }
+    if scenario.get("dependency_metadata"):
+        settings["dependency_metadata"] = {
+            str(rule.requirement): [str(dep) for dep in rule.dependencies]
+            for rule in config.package_overrides
+            if rule.dependencies is not None
+        }
+    if constraints:
+        settings["constraints"] = constraints
+    if cutoff:
+        settings["datetime"] = cutoff
+
+    return PreparedScenario(settings, config, targets)
 
 
 def write_manifest(
@@ -381,14 +487,15 @@ def write_manifest(
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def _target_record(target_result: TargetResult) -> dict:
+def _target_record(target_result: TargetResult) -> TargetRecord:
     """Record the target result while the error and its proof are still available."""
-    record = {
+    error = target_result.error
+    record: TargetRecord = {
         "label": target_result.target.label,
         "python_version": target_result.target.python_version,
         "platform_id": target_result.target.platform_id,
         "success": target_result.success,
-        "error": str(target_result.error) if target_result.error is not None else None,
+        "error": str(error) if error is not None else None,
         "decisions": target_result.decisions,
         "rounds": target_result.rounds,
         "conflicts": target_result.conflicts,
@@ -402,7 +509,7 @@ def _target_record(target_result: TargetResult) -> dict:
             for name, version in sorted(target_result.pins.items())
         },
     }
-    error = target_result.error
+
     if error is not None:
         record["proved_conflict"] = (
             not isinstance(error, ResolutionTerminatedError)
@@ -412,117 +519,65 @@ def _target_record(target_result: TargetResult) -> dict:
 
 
 def process_scenario(
-    scenario_name: str,
-    scenario: dict,
-    commit: str,
+    prepared: PreparedScenario,
     *,
     force: bool,
-    output_dir: Path | None = None,
-    source: SourceState | None = None,
+    output_dir: Path,
 ) -> bool:
-    """Resolve one universal scenario and save results."""
-    config = validate_scenario(scenario_name, scenario)
-    python_spec: str = scenario["python"]
-    platforms: tuple[str, ...] = tuple(scenario["platforms"])
-    python_order: str = scenario.get("python_order", "asc")
-    requirement_strings: list[str] = scenario["requirements"]
-    constraint_strings: list[str] = scenario.get("constraints", [])
-    datetime_str: str | None = scenario.get("datetime")
-    align: bool = scenario.get("align_across_tuples", True)
-    resolution_strategy: str = scenario.get("resolution_strategy", "highest")
-    reason: str = scenario.get("reason", "")
-    skip_on_fail: bool = scenario.get("skip_on_fail", False)
-
-    matrix = Matrix(
-        python=python_spec,
-        platforms=tuple(PlatformSpec(p) for p in platforms),
-        python_order=python_order,
-    )
-    targets = matrix.expand()
-    build_policy = enforce_build_policy_for_targets(
-        targets=targets,
-        build_policy=config.build_policy,
-        build_policy_set=False,
-        package_overrides=config.package_overrides,
-        index_overrides=config.index_overrides,
-    )
-    config = config.replace(build_policy=build_policy)
-
-    output_dir = output_dir or RESULTS_DIR / commit / "universal"
+    """Resolve one prepared scenario or reuse a verified result."""
+    settings = prepared.settings
+    scenario_name = settings["scenario"]
     output_path = output_dir / f"{scenario_name}.json"
-
-    expected_input = {
-        "benchmark_schema": RESULT_SCHEMA_VERSION,
-        "scenario": scenario_name,
-        "commit": commit,
-        "source": source if source is not None else get_git_source_state(),
-        "python": python_spec,
-        "python_versions": list(
-            dict.fromkeys(target.python_version for target in targets)
-        ),
-        "platforms": list(platforms),
-        "python_order": python_order,
-        "requirements": requirement_strings,
-        "align_across_tuples": align,
-        "resolution_strategy": resolution_strategy,
-        "dist_policy": config.dist_policy.value,
-        "build_policy": config.build_policy.value,
-        "trust_unverified_sdist_deps": config.trust_unverified_sdist_deps,
-        "skip_on_fail": skip_on_fail,
-        "reason": reason,
-    }
-    if scenario.get("expect_conflict"):
-        expected_input["expect_conflict"] = True
-    if scenario.get("assume_universal_deps"):
-        expected_input["assume_universal_deps"] = {
-            rule.name: str(rule.requirement.specifier)
-            for rule in config.package_overrides
-            if rule.assume_universal_deps
-        }
-    if scenario.get("dependency_metadata"):
-        expected_input["dependency_metadata"] = {
-            str(rule.requirement): [str(dep) for dep in rule.dependencies]
-            for rule in config.package_overrides
-            if rule.dependencies is not None
-        }
-    if constraint_strings:
-        expected_input["constraints"] = constraint_strings
-    if datetime_str:
-        expected_input["datetime"] = datetime_str
-
-    source_state = expected_input["source"]
-    source_is_cacheable = isinstance(source_state, dict) and (
-        source_state.get("dirty") is False
-        or isinstance(source_state.get("diff_hash"), str)
-    )
-    if output_path.exists() and not force and source_is_cacheable:
-        try:
-            existing = read_benchmark_json(output_path)
-        except (OSError, ValueError):
-            existing = None
-        if isinstance(existing, dict) and existing.get("input") == expected_input:
-            if result_is_well_formed(existing):
-                accepted = result_is_accepted(existing)
-                status = "cached, accepted" if accepted else "CACHED FAILURE"
-                print(f"  {scenario_name} {status}")
-                return accepted
-            print(f"  {scenario_name} invalid cache; rerunning")
-        elif existing is None:
-            print(f"  {scenario_name} unreadable cache; rerunning")
-    elif output_path.exists() and not force:
-        print(f"  {scenario_name} source identity unavailable; rerunning")
+    if not force and output_path.exists():
+        cached = _cached_verdict(output_path, settings)
+        if cached is not None:
+            return cached
 
     print(f"  {scenario_name} ", end="", flush=True)
+    data = _resolve_scenario(prepared)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    return _report_outcome(data)
+
+
+def _cached_verdict(output_path: Path, settings: ScenarioInput) -> bool | None:
+    """Return the saved verdict or None when the solve must run again."""
+    scenario_name = settings["scenario"]
+    source = settings["source"]
+    if source["dirty"] and source["diff_hash"] is None:
+        print(f"  {scenario_name} source identity unavailable; rerunning")
+        return None
+
+    try:
+        existing = read_benchmark_json(output_path)
+    except (OSError, ValueError):
+        print(f"  {scenario_name} unreadable cache; rerunning")
+        return None
+
+    if not isinstance(existing, dict) or existing.get("input") != settings:
+        return None
+    if not result_is_well_formed(existing):
+        print(f"  {scenario_name} invalid cache; rerunning")
+        return None
+
+    accepted = meets_expectations(existing)
+    status = "cached, accepted" if accepted else "CACHED FAILURE"
+    print(f"  {scenario_name} {status}")
+    return accepted
+
+
+def _resolve_scenario(prepared: PreparedScenario) -> UniversalResult:
+    settings, config, targets = prepared
     start = time.monotonic()
     timed_out = False
-    completed = False
     harness_error: str | None = None
     resolution_success: bool | None = None
-    per_tuple: list[dict] = []
-    merged: dict = {}
-    diverging_packages = 0
+    per_tuple: list[TargetRecord] = []
+    merged: dict[str, list[MergedPin]] = {}
     lock_consistent: bool | None = None
     lock_inconsistencies: list[str] = []
+
     try:
         with (
             _scenario_wall_timeout(),
@@ -535,24 +590,24 @@ def process_scenario(
             result = resolve_with_coordinator(
                 coordinator,
                 targets,
-                [Requirement(text) for text in requirement_strings],
+                [Requirement(text) for text in settings["requirements"]],
                 inputs=config,
                 cache_dir=CACHE_DIR,
-                resolution_strategy=ResolutionStrategy(resolution_strategy),
-                align_across_targets=align,
+                align_across_targets=settings["align_across_tuples"],
             )
+
         resolution_success = result.success
         elapsed = time.monotonic() - start
         per_tuple = [_target_record(tr) for tr in result.target_results]
-        merged = result.merged_pins()
-        diverging_packages = sum(
-            1 for pins in merged.values() if len({version for version, _ in pins}) > 1
-        )
+        merged = {
+            canonicalize_name(name): [
+                {"version": version, "target": target}
+                for version, target in target_pins
+            ]
+            for name, target_pins in sorted(result.merged_pins().items())
+        }
         if resolution_success:
             lock_consistent, lock_inconsistencies = check_lock_consistency(result)
-        else:
-            lock_consistent, lock_inconsistencies = None, []
-        completed = True
     except _ScenarioTimeoutError as exc:
         elapsed = time.monotonic() - start
         timed_out = True
@@ -562,62 +617,48 @@ def process_scenario(
         harness_error = f"{type(exc).__name__}: {exc}"[:200]
 
     scenario_success = resolution_success is True and lock_consistent is True
-    expected_failure = completed and expected_conflict(per_tuple, expected_input)
-    data = {
-        "input": expected_input,
-        "reason": reason,
+    expected_failure = harness_error is None and expected_conflict(per_tuple, settings)
+    return {
+        "input": settings,
+        "reason": settings["reason"],
         "result": {
             "success": scenario_success,
             "resolution_success": resolution_success,
             "expected_failure": expected_failure,
             "timed_out": timed_out,
-            "skip_on_fail": skip_on_fail,
+            "skip_on_fail": settings["skip_on_fail"],
             "lock_consistent": lock_consistent,
             "lock_inconsistencies": lock_inconsistencies,
             "error": harness_error,
         },
-        "merged_pins": {
-            canonicalize_name(name): [
-                {"version": str(version), "target": target}
-                for version, target in target_pins
-            ]
-            for name, target_pins in sorted(merged.items())
-        },
-        "stats": {
-            "wall_time_seconds": round(elapsed, 3),
-            "tuples_total": len(targets),
-            "tuples_recorded": len(per_tuple),
-            "tuples_ok": sum(1 for t in per_tuple if t["success"]),
-            "tuples_fail": sum(1 for t in per_tuple if not t["success"]),
-            "merged_packages": len(merged),
-            "diverging_packages": diverging_packages,
-            "decisions_total": sum(t["decisions"] for t in per_tuple),
-            "rounds_total": sum(t["rounds"] for t in per_tuple),
-            "conflicts_total": sum(t["conflicts"] for t in per_tuple),
-            "backjumps_total": sum(t["backjumps"] for t in per_tuple),
-            "metadata_fetched_total": sum(t["metadata_fetched"] for t in per_tuple),
-            "distributions_seen_total": sum(t["distributions_seen"] for t in per_tuple),
-        },
+        "merged_pins": merged,
+        "stats": result_statistics(
+            per_tuple, merged, targets=len(targets), wall_time=round(elapsed, 3)
+        ),
         "per_tuple": per_tuple,
     }
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(data, indent=2) + "\n")
 
+def _report_outcome(data: UniversalResult) -> bool:
     stats = data["stats"]
+    result = data["result"]
     accepted = result_is_accepted(data)
-    if timed_out:
-        print(f"TIMEOUT after {elapsed:.1f}s ({stats['tuples_total']} tuples)")
-    elif harness_error:
-        print(f"FAILED ({harness_error})")
-    elif scenario.get("expect_conflict") and stats["tuples_ok"]:
+
+    if result["timed_out"]:
+        print(
+            f"TIMEOUT after {stats['wall_time_seconds']:.1f}s "
+            f"({stats['tuples_total']} tuples)"
+        )
+    elif result["error"]:
+        print(f"FAILED ({result['error']})")
+    elif data["input"].get("expect_conflict") and stats["tuples_ok"]:
         print(
             f"FAILED ({stats['tuples_ok']}/{stats['tuples_total']} targets resolved, "
             "expected a conflict on every target)"
         )
-    elif scenario_success and not accepted:
+    elif result["success"] and not accepted:
         print("FAILED (benchmark target results or totals do not match the inputs)")
-    elif scenario_success:
+    elif result["success"]:
         print(
             f"ok ({stats['tuples_total']} tuples, "
             f"{stats['merged_packages']} pkgs, "
@@ -625,20 +666,27 @@ def process_scenario(
             f"{stats['decisions_total']} decisions, "
             f"{stats['wall_time_seconds']}s)"
         )
-    elif resolution_success is True:
+    elif result["resolution_success"]:
         print(
             "FAILED (resolved, but the emitted lock does not reproduce every tuple; "
-            f"{len(lock_inconsistencies)} inconsistency report(s))"
+            f"{len(result['lock_inconsistencies'])} inconsistency report(s))"
         )
     else:
-        failures = [t for t in per_tuple if not t["success"]]
         label = "expected conflict" if accepted else "FAILED"
-        first_fail = failures[0]["error"] if failures else harness_error or "?"
+        errors = (record["error"] for record in data["per_tuple"] if record["error"])
+        first_fail = next(errors, "no target error reported")
         print(
             f"{label} ({stats['tuples_fail']}/{stats['tuples_total']} tuples; "
             f"first error: {first_fail[:80]})"
         )
+
     return accepted
+
+
+class _Arguments(argparse.Namespace):
+    commit: str | None = None
+    scenario: list[str] | None = None
+    force: bool = False
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -660,10 +708,10 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Re-run scenarios even when cached results match",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Arguments())
 
     source = get_git_source_state()
-    commit = args.commit or str(source["commit"] or "no-git")
+    commit = args.commit or source["commit"] or "no-git"
     toml_path = SCENARIOS_DIR / "universal.toml"
     print(f"Running universal scenarios from {toml_path}")
     scenarios = tomllib.loads(toml_path.read_text())
@@ -677,12 +725,15 @@ def main(argv: list[str] | None = None) -> None:
         missing = sorted(set(args.scenario) - scenarios.keys())
         if missing:
             parser.error(f"unknown scenario(s): {', '.join(missing)}")
-        selected = [(name, scenarios[name]) for name in args.scenario]
-    else:
-        selected = list(scenarios.items())
 
-    for name, scenario in selected:
-        validate_scenario(name, scenario)
+    # A malformed later scenario must not leave a partial run behind.
+    selected = args.scenario or list(scenarios)
+    prepared = [
+        prepare_scenario(
+            name, require_table(scenarios[name], f"scenario {name!r}"), commit, source
+        )
+        for name in selected
+    ]
 
     result_kind = "universal-selected" if args.scenario else "universal"
     output_dir = RESULTS_DIR / commit / result_kind
@@ -695,22 +746,16 @@ def main(argv: list[str] | None = None) -> None:
         "source": source,
         "run_kind": "selected" if args.scenario else "full",
         "available_scenarios": sorted(scenarios),
-        "selected_scenarios": sorted(name for name, _scenario in selected),
+        "selected_scenarios": sorted(selected),
     }
     completed_names: list[str] = []
     accepted: list[bool] = []
     write_manifest(manifest_path, run, completed_names)
-    for name, scenario in selected:
+    for execution in prepared:
         accepted.append(
-            process_scenario(
-                name,
-                scenario,
-                commit,
-                force=args.force,
-                output_dir=output_dir,
-                source=source,
-            )
+            process_scenario(execution, force=args.force, output_dir=output_dir)
         )
+        name = execution.settings["scenario"]
         if (output_dir / f"{name}.json").is_file():
             completed_names.append(name)
         write_manifest(manifest_path, run, completed_names)
