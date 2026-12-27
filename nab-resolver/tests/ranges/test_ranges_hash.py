@@ -57,7 +57,7 @@ class TestHashMemo:
     def test_an_interval_tuple_hashing_to_zero_memoizes_as_one(self) -> None:
         """Zero is the "not computed" marker, so a real zero is stored as one instead."""
 
-        class ZeroHashing(tuple[Interval, ...]):
+        class ZeroHashing(tuple[Interval[int], ...]):
             """An interval tuple whose hash collides with the marker."""
 
             __slots__ = ()

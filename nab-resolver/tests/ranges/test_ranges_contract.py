@@ -56,7 +56,7 @@ WIDENING_CHANGES_THIS = (
 )
 """Failure message for the assertions that pin behaviour on illegal input."""
 
-OUT_OF_CONTRACT_LISTS: tuple[tuple[Interval, ...], ...] = (
+OUT_OF_CONTRACT_LISTS: tuple[tuple[Interval[int], ...], ...] = (
     ((5, True, 8, False), (1, True, 3, False)),
     ((1, True, 5, False), (2, True, 8, False)),
     ((1, True, 2, False), (2, True, 3, False)),
@@ -69,7 +69,7 @@ OUT_OF_CONTRACT_LISTS: tuple[tuple[Interval, ...], ...] = (
 """One list per way the invariant can break: order, overlap, touch, empty,
 reversed, either inclusive infinity, and all of them at once."""
 
-AT_NEGATIVE_INFINITY: Interval = (
+AT_NEGATIVE_INFINITY: Interval[int] = (
     NEGATIVE_INFINITY,
     True,
     NEGATIVE_INFINITY,
@@ -77,7 +77,7 @@ AT_NEGATIVE_INFINITY: Interval = (
 )
 """``[-inf, -inf)``, which puts ``-inf`` in the upper slot it is barred from."""
 
-AT_POSITIVE_INFINITY: Interval = (
+AT_POSITIVE_INFINITY: Interval[int] = (
     POSITIVE_INFINITY,
     True,
     POSITIVE_INFINITY,
@@ -85,14 +85,14 @@ AT_POSITIVE_INFINITY: Interval = (
 )
 """``[+inf, +inf)``, the same for ``+inf`` and the lower slot."""
 
-STARTS_ABOVE_EVERYTHING: Interval = (POSITIVE_INFINITY, True, 1, True)
+STARTS_ABOVE_EVERYTHING: Interval[int] = (POSITIVE_INFINITY, True, 1, True)
 """``[+inf, 1]``: a finite upper bound over a ``+inf`` lower bound."""
 
-ENDS_BELOW_EVERYTHING: Interval = (1, True, NEGATIVE_INFINITY, True)
+ENDS_BELOW_EVERYTHING: Interval[int] = (1, True, NEGATIVE_INFINITY, True)
 """``[1, -inf]``: a ``-inf`` upper bound under a finite lower bound."""
 
 
-def holds_no_version(interval: Interval) -> bool:
+def holds_no_version(interval: Interval[int]) -> bool:
     """Return whether ``interval`` denotes the empty set."""
     lower, lower_inclusive, upper, upper_inclusive = interval
     if lower is NEGATIVE_INFINITY or upper is POSITIVE_INFINITY:
@@ -102,7 +102,7 @@ def holds_no_version(interval: Interval) -> bool:
     return lower == upper and not (lower_inclusive and upper_inclusive)
 
 
-def leaves_a_gap_before(left: Interval, right: Interval) -> bool:
+def leaves_a_gap_before(left: Interval[int], right: Interval[int]) -> bool:
     """Return whether ``left`` ends below ``right`` sharing neither a version nor a bound."""
     upper, upper_inclusive = left[2], left[3]
     lower, lower_inclusive = right[0], right[1]
@@ -113,7 +113,7 @@ def leaves_a_gap_before(left: Interval, right: Interval) -> bool:
     return bool(upper < lower)
 
 
-def invariant_violations(intervals: tuple[Interval, ...]) -> list[str]:
+def invariant_violations(intervals: tuple[Interval[int], ...]) -> list[str]:
     """Return one message per way ``intervals`` breaks the documented invariant."""
     problems: list[str] = []
 
@@ -423,14 +423,8 @@ class TestTheEmptinessPredicate:
         bounds = (NEGATIVE_INFINITY, 1, 2, POSITIVE_INFINITY)
         combinations = itertools.product(bounds, (True, False), bounds, (True, False))
 
-        for lower, lower_inclusive, upper, upper_inclusive in combinations:
-            interval: Interval = (lower, lower_inclusive, upper, upper_inclusive)
-            assert _interval_is_empty(
-                lower,
-                lower_inclusive=lower_inclusive,
-                upper=upper,
-                upper_inclusive=upper_inclusive,
-            ) == holds_no_version(interval), interval
+        for interval in combinations:
+            assert _interval_is_empty(interval) == holds_no_version(interval), interval
 
 
 class TestOutOfContractInputs:
