@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
-import tarfile
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +16,7 @@ from packaging.pylock import Pylock
 from nab.cli import run
 from nab_project import resolve, toml_io, toml_writer
 from nab_provider.testing import FakeFetchPort, make_metadata
+from nab_test_support.archives import build_tarball
 
 from ._http_server import serve_directory
 from ._local_artifacts import make_wheel_archive, publish_artifacts
@@ -280,11 +279,9 @@ def test_lock_imports_and_caches_archive_requirements(
     source.mkdir()
     archive_path = source / "release.tar.gz"
     metadata = b'[project]\nname = "upstream"\ndependencies = ["imported"]\n'
-    with tarfile.open(archive_path, mode="w:gz") as archive:
-        info = tarfile.TarInfo("release/pyproject.toml")
-        info.size = len(metadata)
-        archive.addfile(info, io.BytesIO(metadata))
-    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    data = build_tarball([("release/pyproject.toml", metadata)])
+    archive_path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
 
     index = hermetic_roots / "simple"
     wheel = make_wheel_archive(

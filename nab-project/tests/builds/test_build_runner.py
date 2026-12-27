@@ -104,6 +104,7 @@ from nab_provider.testing import FakeFetchPort, make_metadata, make_wheel, pkg_o
 from nab_resolver.diagnostics import error_message
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_test_support import get_int_max_str_digits
+from nab_test_support.archives import build_tarball, build_zip
 from nab_test_support.coordinator import make_coordinator
 
 from ..data import DATA_DIR
@@ -141,11 +142,8 @@ _BACKENDS = DATA_DIR / "backends"
 
 def _make_pep643_sdist(path: Path, name: str, version: str) -> None:
     """Write an sdist whose PKG-INFO is static (PEP 643), so no build is needed."""
-    pkg_info = f"Metadata-Version: 2.2\nName: {name}\nVersion: {version}\n".encode()
-    with tarfile.open(path, "w:gz") as tf:
-        info = tarfile.TarInfo(f"{name}-{version}/PKG-INFO")
-        info.size = len(pkg_info)
-        tf.addfile(info, io.BytesIO(pkg_info))
+    metadata = make_metadata(name, version, metadata_version="2.2").encode()
+    path.write_bytes(build_tarball([(f"{name}-{version}/PKG-INFO", metadata)]))
 
 
 def _make_buildable_sdist(
@@ -185,17 +183,10 @@ def _make_buildable_sdist(
         "fixture_backend/wheels.py": (_BACKENDS / "wheels.py").read_bytes(),
         "fixture_backend/backend-settings.json": json.dumps(settings).encode(),
     }
-    if path.suffix == ".zip":
-        with zipfile.ZipFile(path, "w") as archive:
-            for member, data in members.items():
-                archive.writestr(f"{root}/{member}", data)
-        return
-
-    with tarfile.open(path, "w:gz") as archive:
-        for member, data in members.items():
-            info = tarfile.TarInfo(f"{root}/{member}")
-            info.size = len(data)
-            archive.addfile(info, io.BytesIO(data))
+    files = [(f"{root}/{member}", data) for member, data in members.items()]
+    path.write_bytes(
+        build_zip(files) if path.suffix == ".zip" else build_tarball(files)
+    )
 
 
 def _build_remote_python_requirement(
@@ -1284,50 +1275,37 @@ class TestBuildWheelExtraction:
     wheel's own filename names, and refuses one that does not match.
     """
 
-    def _metadata(self, name: str, version: str, requires: str) -> str:
-        return (
-            "Metadata-Version: 2.1\n"
-            f"Name: {name}\n"
-            f"Version: {version}\n"
-            f"Requires-Dist: {requires}\n"
-        )
-
-    def test_wheel_without_dist_info_raises(self, tmp_path: Path) -> None:
-        wheel_path = tmp_path / "fake-1.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr("loose-file.txt", "hi")
-
-        with pytest.raises(BuildBackendError, match=r"no \.dist-info"):
-            _extract_wheel_metadata(wheel_path, tmp_path)
-
-    def test_leftover_dist_info_from_another_release_raises(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("records", "message"),
+        [
+            pytest.param([], r"no \.dist-info", id="missing"),
+            pytest.param(
+                [("bar", "1.9", "old-dep==1"), ("bar", "2.0", "new-dep>=2")],
+                r"multiple \.dist-info",
+                id="stale-release",
+            ),
+            pytest.param(
+                [("aaa", "1.0", "old-dep==1")],
+                "different distribution",
+                id="wrong-name",
+            ),
+        ],
+    )
+    def test_refuses_ambiguous_or_missing_dist_info(
+        self, tmp_path: Path, records: list[tuple[str, str, str]], message: str
     ) -> None:
-        """A stale ``<name>-<oldver>.dist-info/`` left in the source tree can
-        get swept into the built wheel alongside the real one.
-        """
         wheel_path = tmp_path / "bar-2.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr(
-                "bar-1.9.dist-info/METADATA", self._metadata("bar", "1.9", "old-dep==1")
+        members = [
+            (
+                f"{name}-{version}.dist-info/METADATA",
+                make_metadata(name, version, dependency).encode(),
             )
-            zf.writestr(
-                "bar-2.0.dist-info/METADATA", self._metadata("bar", "2.0", "new-dep>=2")
-            )
-            zf.writestr("bar/__init__.py", "")
+            for name, version, dependency in records
+        ]
+        members.append(("bar/__init__.py", b""))
+        wheel_path.write_bytes(build_zip(members))
 
-        with pytest.raises(BuildBackendError, match=r"multiple \.dist-info"):
-            _extract_wheel_metadata(wheel_path, tmp_path)
-
-    def test_dist_info_for_another_distribution_raises(self, tmp_path: Path) -> None:
-        wheel_path = tmp_path / "bar-2.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr(
-                "aaa-1.0.dist-info/METADATA", self._metadata("aaa", "1.0", "old-dep==1")
-            )
-            zf.writestr("bar/__init__.py", "")
-
-        with pytest.raises(BuildBackendError, match="different distribution"):
+        with pytest.raises(BuildBackendError, match=message):
             _extract_wheel_metadata(wheel_path, tmp_path)
 
     def test_extracts_dist_info_named_by_filename(self, tmp_path: Path) -> None:
@@ -1335,16 +1313,20 @@ class TestBuildWheelExtraction:
         (``zope.interface`` as ``zope_interface``) still matches.
         """
         wheel_path = tmp_path / "zope_interface-5.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr("zope/interface/__init__.py", "")
-            zf.writestr(
-                "zope_interface-5.0.dist-info/METADATA",
-                self._metadata("zope.interface", "5.0", "new-dep>=2"),
+        metadata = make_metadata("zope.interface", "5.0", "new-dep>=2")
+        wheel_path.write_bytes(
+            build_zip(
+                [
+                    ("zope/interface/__init__.py", b""),
+                    ("zope_interface-5.0.dist-info/METADATA", metadata.encode()),
+                    ("zope_interface-5.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
+                ]
             )
-            zf.writestr("zope_interface-5.0.dist-info/WHEEL", "Wheel-Version: 1.0\n")
+        )
 
         out_dir = tmp_path / "out"
         out_dir.mkdir()
+
         result = _extract_wheel_metadata(wheel_path, out_dir)
 
         assert result == out_dir / "zope_interface-5.0.dist-info"
@@ -1440,15 +1422,11 @@ class TestRunBuildBackendCorruptBuiltWheel:
     def test_wheel_without_metadata_reports_the_missing_member(
         self, tmp_path: Path, config: ResolveInputs, skip_prepare: bool
     ) -> None:
-        data = io.BytesIO()
-        with zipfile.ZipFile(data, "w") as wheel:
-            wheel.writestr("foo.py", "")
-
         self._run(
             tmp_path,
             config,
             "foo-1.0-py3-none-any.whl",
-            data.getvalue(),
+            build_zip([("foo.py", b"")]),
             skip_prepare=skip_prepare,
             message=r"no \.dist-info/METADATA",
         )
@@ -3585,12 +3563,12 @@ class TestBuildRequirementBuildFailures:
                 'build-backend = "demo_missing_backend"\nbackend-path = ["."]\n'
             ),
         }
-        with tarfile.open(archive, "w:gz") as tf:
-            for member, text in members.items():
-                data = text.encode()
-                info = tarfile.TarInfo(f"demo-1.0/{member}")
-                info.size = len(data)
-                tf.addfile(info, io.BytesIO(data))
+        archive.write_bytes(
+            build_tarball(
+                (f"demo-1.0/{member}", text.encode())
+                for member, text in members.items()
+            )
+        )
         monkeypatch.setattr(
             "nab_project._build.env.requirements.extract_sdist_archive",
             _unpack_fixture_sdist,
@@ -4164,9 +4142,8 @@ class TestInstallWheelsCorruptArtifact:
         record += "brokenrow,onlytwocols\n"
         record += "good-1.0.dist-info/RECORD,,\n"
         files["good-1.0.dist-info/RECORD"] = record.encode()
-        with zipfile.ZipFile(broken, "w") as zf:
-            for member, data in files.items():
-                zf.writestr(member, data)
+        broken.write_bytes(build_zip(files.items()))
+
         with pytest.raises(BuildEnvError, match="could not install build dependency"):
             installer.replace([broken], self._scheme(tmp_path))
 

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import io
 import re
-import tarfile
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
@@ -22,6 +20,7 @@ from nab_provider.targets.model import ResolveTarget
 from nab_provider.targets.tags import PlatformSpec
 from nab_provider.testing import make_coordinator as make_provider_coordinator
 from nab_provider.testing import make_metadata, make_sdist, make_wheel
+from nab_test_support.archives import build_tarball
 from nab_test_support.coordinator import make_coordinator
 
 from ._local_artifacts import make_wheel_archive, publish_artifacts
@@ -49,14 +48,9 @@ def _dynamic_sdist(version: str = "6.0.0") -> bytes:
             'requires-python = ">=3.10"\ndynamic = ["dependencies"]\n'
         ),
     }
-    content = io.BytesIO()
-    with tarfile.open(fileobj=content, mode="w:gz") as archive:
-        for name, text in members.items():
-            payload = text.encode("utf-8")
-            member = tarfile.TarInfo(f"watchdog-{version}/{name}")
-            member.size = len(payload)
-            archive.addfile(member, io.BytesIO(payload))
-    return content.getvalue()
+    return build_tarball(
+        (f"watchdog-{version}/{name}", text.encode()) for name, text in members.items()
+    )
 
 
 @pytest.fixture

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import logging
 import tarfile
@@ -77,6 +76,7 @@ from nab_resolver.types import (
     RangeProtocol,
 )
 from nab_test_support import get_int_max_str_digits
+from nab_test_support.archives import build_tarball, build_zip
 from nab_test_support.coordinator import make_coordinator
 
 from ..simple_index import read_listing
@@ -125,11 +125,12 @@ def _done_event() -> threading.Event:
     return ev
 
 
-def _write_local_wheel(path: Path, name: str, version: str) -> None:
-    """Write a wheel at ``path`` carrying nothing but its own METADATA."""
-    with zipfile.ZipFile(path, "w") as zf:
-        member = f"{name}-{version}.dist-info/METADATA"
-        zf.writestr(member, make_metadata(name, version))
+def _write_local_wheel(path: Path, name: str, version: str, *requires: str) -> None:
+    """Write a local wheel with only the declared dist-info metadata."""
+    member = f"{name}-{version}.dist-info/METADATA"
+    path.write_bytes(
+        build_zip([(member, make_metadata(name, version, *requires).encode())])
+    )
 
 
 def _write_corrupt_bz2_wheel(path: Path, name: str, version: str) -> None:
@@ -147,12 +148,7 @@ def _write_corrupt_bz2_wheel(path: Path, name: str, version: str) -> None:
 
 def _make_sdist_targz(body: bytes = b"[project]\nname = 'pkg'\n") -> bytes:
     """Return .tar.gz bytes for a one-file sdist rooted at pkg-1.0."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        info = tarfile.TarInfo(name="pkg-1.0/pyproject.toml")
-        info.size = len(body)
-        tar.addfile(info, io.BytesIO(body))
-    return buf.getvalue()
+    return build_tarball([("pkg-1.0/pyproject.toml", body)])
 
 
 _SDIST_TARGZ = _make_sdist_targz()
@@ -333,49 +329,44 @@ class TestFetchVersions:
         versions = [v for v, _ in provider.fetch_versions("foo")]
         assert versions == [V("1.0")]
 
+    @pytest.mark.parametrize("wheel", [True, False], ids=["wheel", "sdist"])
     def test_flat_wheelhouse_requires_python_excludes_candidate(
-        self, tmp_path: Path
+        self, tmp_path: Path, *, wheel: bool
     ) -> None:
-        """A flat find-links wheel's METADATA Requires-Python filters candidates."""
+        """Apply Requires-Python from the local artifact before choosing a release."""
         for version, requires_python in (("2.0", ">=3.12"), ("1.0", ">=3.8")):
-            wheel = tmp_path / f"foo-{version}-py3-none-any.whl"
-            with zipfile.ZipFile(wheel, "w") as zf:
-                zf.writestr("foo/__init__.py", b"")
-                zf.writestr(
-                    f"foo-{version}.dist-info/METADATA",
-                    f"Metadata-Version: 2.1\nName: foo\nVersion: {version}\n"
-                    f"Requires-Python: {requires_python}\n",
+            metadata = make_metadata(
+                "foo",
+                version,
+                requires_python=requires_python,
+                metadata_version="2.1" if wheel else "2.2",
+            ).encode()
+            if wheel:
+                path = tmp_path / f"foo-{version}-py3-none-any.whl"
+                path.write_bytes(
+                    build_zip(
+                        [
+                            ("foo/__init__.py", b""),
+                            (f"foo-{version}.dist-info/METADATA", metadata),
+                        ]
+                    )
                 )
-        records = asyncio.run(
-            LocalIndexClient(tmp_path.as_uri()).get_listing("foo")
-        ).files
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.8.0"))
-        versions = [v for v, _ in provider.filter_distributions("foo", records)]
-        assert versions == [V("1.0")]
+            else:
+                path = tmp_path / f"foo-{version}.tar.gz"
+                path.write_bytes(build_tarball([(f"foo-{version}/PKG-INFO", metadata)]))
 
-    def test_flat_wheelhouse_sdist_requires_python_excludes_candidate(
-        self, tmp_path: Path
-    ) -> None:
-        """A flat find-links sdist's PKG-INFO Requires-Python filters candidates."""
-        for version, requires_python in (("2.0", ">=3.12"), ("1.0", ">=3.8")):
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-                body = (
-                    f"Metadata-Version: 2.2\nName: foo\nVersion: {version}\n"
-                    f"Requires-Python: {requires_python}\n"
-                ).encode()
-                info = tarfile.TarInfo(name=f"foo-{version}/PKG-INFO")
-                info.size = len(body)
-                tar.addfile(info, io.BytesIO(body))
-            (tmp_path / f"foo-{version}.tar.gz").write_bytes(buf.getvalue())
         records = asyncio.run(
             LocalIndexClient(tmp_path.as_uri()).get_listing("foo")
         ).files
-        coordinator = make_coordinator([], package="foo")
-        provider = Provider(coordinator, target=ResolveTarget.for_host_python("3.8.0"))
-        versions = [v for v, _ in provider.filter_distributions("foo", records)]
-        assert versions == [V("1.0")]
+        provider = Provider(
+            make_coordinator([], package="foo"),
+            target=ResolveTarget.for_host_python("3.8.0"),
+        )
+
+        assert {record.version for record in records} == {"1.0", "2.0"}
+        assert [v for v, _ in provider.filter_distributions("foo", records)] == [
+            V("1.0")
+        ]
 
     def test_python_version_only_overlay_syncs_full_version(self) -> None:
         """An overlay with python_version alone syncs the whole axis.
@@ -2071,18 +2062,16 @@ class TestGetDependencies:
     ) -> None:
         """A local wheel with no sidecar resolves by reading METADATA from the .whl."""
         wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr(
-                "foo-1.0.dist-info/METADATA",
-                "Metadata-Version: 2.1\nName: foo\nVersion: 1.0\n"
-                "Requires-Dist: bar>=2\n",
-            )
+        _write_local_wheel(wheel_path, "foo", "1.0", "bar>=2")
+
         coordinator = make_coordinator(
             [make_wheel("1.0", has_metadata=False, local_path=wheel_path)],
             package="foo",
         )
         provider = Provider(coordinator, target=_PY312)
+
         deps = provider.get_dependencies("foo", V("1.0"))
+
         assert "bar" in deps
         assert V("2.0") in deps["bar"]
         assert V("1.0") not in deps["bar"]
@@ -2158,16 +2147,14 @@ class TestGetDependencies:
     ) -> None:
         """A local wheel whose .dist-info names another distribution is rejected."""
         wheel_path = tmp_path / "foo-1.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr(
-                "bar-2.0.dist-info/METADATA",
-                "Metadata-Version: 2.1\nName: bar\nVersion: 2.0\nRequires-Dist: baz\n",
-            )
+        _write_local_wheel(wheel_path, "bar", "2.0", "baz")
+
         coordinator = make_coordinator(
             [make_wheel("1.0", has_metadata=False, local_path=wheel_path)],
             package="foo",
         )
         provider = Provider(coordinator, target=_PY312)
+
         with pytest.raises(MetadataError):
             provider.get_dependencies("foo", V("1.0"))
 
@@ -3208,10 +3195,10 @@ def _wheelhouse_wheel(
     """Write a Linux-only wheel without a metadata sidecar."""
     filename = "pkg-1.0-py3-none-manylinux_2_17_x86_64.whl"
     path = directory / filename
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            f"{dist_info}.dist-info/METADATA", make_metadata("pkg", "1.0", *reqs)
-        )
+    metadata = make_metadata("pkg", "1.0", *reqs)
+    path.write_bytes(
+        build_zip([(f"{dist_info}.dist-info/METADATA", metadata.encode())])
+    )
 
     return WheelFile(
         filename=filename,
@@ -4365,8 +4352,9 @@ class TestSiblingMetadataDivergence:
         wheel's own deps.
         """
         wheel_path = tmp_path / "pkg-1.0-py3-none-any.whl"
-        with zipfile.ZipFile(wheel_path, "w") as zf:
-            zf.writestr("pkg-1.0.dist-info/METADATA", _sib_meta("alpha>=1"))
+        wheel_path.write_bytes(
+            build_zip([("pkg-1.0.dist-info/METADATA", _sib_meta("alpha>=1").encode())])
+        )
 
         local = _sib_wheel("py3-none-any", has_metadata=False, local_path=wheel_path)
         sibling = _sib_wheel("py2.py3-none-any", has_metadata=False)
