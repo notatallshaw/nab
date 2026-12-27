@@ -29,7 +29,7 @@ from nab_provider.yanked.catalogue import (
 from nab_provider.yanked.files import mark_yanked
 from nab_resolver.errors import ResolutionInvariantError
 
-from ..yanked_releases import ReleaseRow, make_release_coordinator
+from ..yanked_releases import ReleaseRow, make_release_coordinator, requested_metadata
 
 if TYPE_CHECKING:
     from nab_provider.testing import FakeFetchPort
@@ -51,11 +51,15 @@ def test_ordinary_resolution_keeps_skipping_yanked_files(requirement: str) -> No
     selected = provider.choose_version(
         "dep", Requirement(requirement).specifier.to_range()
     )
+
     assert selected == (Version("1") if requirement == "dep" else None)
     if selected is not None:
         assert provider.get_dependencies("dep", selected) == {}
-    assert any(file.yanked for file in port.index.get_listing("dep"))
-    assert all("2-True" not in str(call) for call in port.calls_to("request_metadata"))
+
+    listing = port.index.get_listing("dep")
+    assert listing is not None
+    assert any(file.yanked for file in listing)
+    assert ("dep", "2") not in requested_metadata(port)
 
 
 def test_ordinary_mixed_version_reads_only_live_metadata() -> None:
@@ -63,20 +67,22 @@ def test_ordinary_mixed_version_reads_only_live_metadata() -> None:
         [("dep", "2", True, ["missing"]), ("dep", "2", False, [])]
     )
     provider = Provider(port)
+
     assert provider.get_dependencies("dep", Version("2")) == {}
     assert all(not file.yanked for file in provider.dist_files_for("dep", Version("2")))
-    assert all(
-        "True.whl" not in str(call) for call in port.calls_to("request_metadata")
-    )
+    assert requested_metadata(port) == {
+        ("dep", "2"): ["https://example.test/dep-2-False.whl.metadata"]
+    }
 
 
 def test_deferred_listing_is_not_preparation_permission() -> None:
     port = make_release_coordinator([("dep", "2", True, [])])
     provider = Provider(port, defer_yanked=True)
     assert provider.fetch_versions("dep")
+
     with pytest.raises(YankAdmissionRequiredError):
         provider.get_dependencies("dep", Version("2"))
-    assert not port.calls_to("request_metadata")
+    assert not requested_metadata(port)
 
 
 @pytest.mark.parametrize("prepared", [False, True])
@@ -171,9 +177,10 @@ def test_original_pin_syntax_is_distinct_from_matching_one_version(
 
 
 def test_collected_ranges_keep_every_constraint() -> None:
-    ranges = {}
+    ranges: dict[str, VersionRange] = {}
     add_range(ranges, "dep", Requirement("dep>=1").specifier.to_range())
     add_range(ranges, "dep", Requirement("dep<2").specifier.to_range())
+
     assert Version("1") in ranges["dep"]
     assert Version("2") not in ranges["dep"]
 
