@@ -16,6 +16,7 @@ from packaging.specifiers import (
 
 from nab_candidates.records import replace_record
 from nab_project import toml_io, toml_writer
+from nab_project._compat import override
 from nab_project.inputs import ResolveInputs
 from nab_project.lockfile import pylock
 from nab_project.lockfile._emission import artifacts as artifact_rows
@@ -43,6 +44,7 @@ from nab_provider.targets.selectors import (
     environment_declaration,
 )
 from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.lockfiles import command_line, nab_settings, only_table, table
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -50,6 +52,11 @@ if TYPE_CHECKING:
     from typing import SupportsIndex
 
     from typing_extensions import Self
+
+    from nab_project.lockfile.model import _ProvenanceBlock
+
+    class _ExtendedProvenance(_ProvenanceBlock):
+        details: dict[str, object]
 
 
 _HASHES = (("sha512", "b" * 128), ("sha256", "a" * 64))
@@ -287,6 +294,7 @@ def test_package_specifier_stringification_follows_coverage(
     serialized: list[str] = []
 
     class ObservedSpecifier(SpecifierSet):
+        @override
         def __str__(self) -> str:
             serialized.append("specifier")
             return super().__str__()
@@ -318,12 +326,14 @@ def test_document_collections_do_not_alias_other_emissions(tmp_path: Path) -> No
         value, lock_dir=tmp_path, package_output=pylock._pin_to_document
     )
     document = pylock._index_document(pylock._root_fields(value), packages)
-    emitted = document["packages"]
-    assert isinstance(emitted, list)
-    emitted[0]["wheels"][0]["hashes"]["sha256"] = "c" * 64
-    tool = document["tool"]
-    assert isinstance(tool, dict)
-    tool["nab"]["command-line"].append("changed")
+    package = only_table(document, "packages")
+    wheel = only_table(package, "wheels")
+
+    table(wheel, "hashes")["sha256"] = "c" * 64
+    command_line(document).append("changed")
+
+    assert table(wheel, "hashes")["sha256"] == "c" * 64
+    assert command_line(document) == ["nab", "lock", "changed"]
 
     fresh = pylock.render_lock(value, lock_dir=tmp_path)
 
@@ -364,9 +374,17 @@ class BlockProvenance(Provenance):
             "pyproject.toml",
             "specific",
         )
-        self.block = block
+        self.block: _ExtendedProvenance = {
+            "nab-version": self.nab_version,
+            "created-at": self.created_at,
+            "command-line": list(self.command_line),
+            "input-path": self.input_path,
+            "mode": self.mode,
+            "details": block,
+        }
 
-    def to_block(self) -> dict[str, object]:
+    @override
+    def to_block(self) -> _ExtendedProvenance:
         return self.block
 
 
@@ -379,7 +397,8 @@ def test_validation_extends_the_serialized_provenance(
     project = tmp_path / "pyproject.toml"
     project.write_text('[project]\nname = "app"\nversion = "1"\n', encoding="utf-8")
     value = lock_input(pin)
-    value.provenance = BlockProvenance(block)
+    provenance = BlockProvenance(block)
+    value.provenance = provenance
     value.validation_inputs = snapshot_inputs(
         project, ResolveInputs(), [target.target for target in value.targets.values()]
     )
@@ -388,10 +407,12 @@ def test_validation_extends_the_serialized_provenance(
     pylock.write_lock(value, output_path=path)
 
     document = toml_io.load_path(path)
-    nab = document["tool"]["nab"]
-    assert nab["label"] == "copied"
-    assert nab["validation"]["contents-sha256"] == content_digest(document)
-    assert list(block) == ["label"]
+    nab = nab_settings(document)
+
+    assert table(nab, "details")["label"] == "copied"
+    assert table(nab, "validation")["contents-sha256"] == content_digest(document)
+    assert "validation" not in provenance.block
+    assert provenance.block["details"] == {"label": "original"}
 
 
 @pytest.mark.parametrize("field", ["index", "url", "hash", "provenance"])
@@ -528,9 +549,11 @@ def test_tool_cycle_keeps_native_serialization_failure(
 
 def test_custom_metaclass_cannot_admit_a_scalar(tmp_path: Path) -> None:
     class PretendMarker(type):
+        @override
         def __eq__(cls, other: object) -> bool:
             return other is Marker
 
+        @override
         def __hash__(cls) -> int:
             return type.__hash__(cls)
 
@@ -608,12 +631,15 @@ def test_custom_tool_mapping_uses_native_reconstruction(tmp_path: Path) -> None:
 
 def test_custom_datetime_timezone_keeps_native_copy_failure(tmp_path: Path) -> None:
     class CopyZone(tzinfo):
+        @override
         def utcoffset(self, _value: datetime | None) -> timedelta:
             return timedelta(0)
 
+        @override
         def dst(self, _value: datetime | None) -> None:
             return None
 
+        @override
         def tzname(self, _value: datetime | None) -> str:
             return "UTC"
 
@@ -676,13 +702,16 @@ class CopyRange(str):
 
     __slots__ = ()
 
-    def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
+    @override
+    def split(self, sep: str | None = None, maxsplit: SupportsIndex = -1) -> list[str]:
         return [self]
 
+    @override
     def strip(self, chars: str | None = None) -> Self:
         return self
 
-    def __getitem__(self, key: SupportsIndex | slice) -> str:
+    @override
+    def __getitem__(self, key: SupportsIndex | slice[SupportsIndex | None]) -> str:
         """Retain the custom scalar in parsed operator and version values."""
         return type(self)(super().__getitem__(key))
 
@@ -699,6 +728,7 @@ def test_semantic_specifier_text_keeps_native_copy_behavior(
     class CopyFailureRange(CopyRange):
         __slots__ = ()
 
+        @override
         def __deepcopy__(self, _memo: dict[int, object]) -> str:
             raise RuntimeError("range copy failed")
 
@@ -709,6 +739,7 @@ def test_semantic_specifier_text_keeps_native_copy_behavior(
     value = lock_input(pin)
     if field == "root":
         value = replace_record(value, requires_python=supplied)
+
     if copy_error:
         with pytest.raises(RuntimeError, match="range copy failed"):
             pylock.build_pylock(value, lock_dir=tmp_path).to_dict()
@@ -766,11 +797,13 @@ class CopyOperatorRange(CopyRange):
 
     __slots__ = ()
 
-    def __getitem__(self, key: SupportsIndex | slice) -> str:
+    @override
+    def __getitem__(self, key: SupportsIndex | slice[SupportsIndex | None]) -> str:
         """Return ordinary version text and a custom operator."""
         text = str.__getitem__(self, key)
         return type(self)(text) if text == ">=" else text
 
+    @override
     def __deepcopy__(self, _memo: dict[int, object]) -> str:
         """Change the operator only when native copying reaches it."""
         return ">"
@@ -781,7 +814,8 @@ class CopyVersionRange(CopyRange):
 
     __slots__ = ()
 
-    def __getitem__(self, key: SupportsIndex | slice) -> str:
+    @override
+    def __getitem__(self, key: SupportsIndex | slice[SupportsIndex | None]) -> str:
         """Return an ordinary operator and custom version text."""
         text = str.__getitem__(self, key)
         return type(self)(text) if text == "3" else text

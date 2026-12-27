@@ -28,7 +28,8 @@ def table(document: Table, *keys: str) -> Table:
 def tables(document: Table, key: str) -> list[Table]:
     """Collect the original rows, preserving the order in the document."""
     entries = document[key]
-    if not isinstance(entries, list):
+    # The writer uses tuples for some arrays before it emits TOML.
+    if not isinstance(entries, (list, tuple)):
         msg = f"{key} must be an array of tables"
         raise TypeError(msg)
 
@@ -39,6 +40,16 @@ def only_table(document: Table, key: str) -> Table:
     """Require a single row before changing it in the original document."""
     (row,) = tables(document, key)
     return row
+
+
+def string(document: Table, key: str) -> str:
+    """Read the exact string recorded in the document."""
+    value = document[key]
+    if not isinstance(value, str):
+        msg = f"{key} must be a string"
+        raise TypeError(msg)
+
+    return value
 
 
 def strings(document: Table, key: str) -> list[str]:
@@ -56,21 +67,25 @@ def command_line(document: Table) -> list[str]:
     return strings(nab_settings(document), "command-line")
 
 
-def pins(document: Table, key: str = "packages") -> dict[str, str]:
-    """Read registry pins without normalizing the recorded version text."""
-    result: dict[str, str] = {}
+def named_packages(document: Table, key: str = "packages") -> dict[str, Table]:
+    """Index rows for a fixture that expects one release per package."""
+    result: dict[str, Table] = {}
     for package in tables(document, key):
-        name = package["name"]
-        version = package["version"]
-        if not isinstance(name, str) or not isinstance(version, str):
-            msg = f"{key} requires a string name and version"
-            raise TypeError(msg)
+        name = string(package, "name")
         if name in result:
             msg = f"expected one pin for {name}, found another"
             raise ValueError(msg)
 
-        result[name] = version
+        result[name] = package
     return result
+
+
+def pins(document: Table, key: str = "packages") -> dict[str, str]:
+    """Read registry pins without normalizing the recorded version text."""
+    return {
+        name: string(package, "version")
+        for name, package in named_packages(document, key).items()
+    }
 
 
 def wheels(path: Path) -> Iterator[PackageWheel]:

@@ -18,11 +18,12 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from nab_project.inputs import ResolveInputs
+from nab_project.lockfile.model import IndexPin
 from nab_project.lockfile.preferences import LockPreferences, read_lock_preferences
 from nab_project.resolve import resolve_with_coordinator
 from nab_provider.index.config import IndexConfig
 from nab_provider.index.files import SdistFile, WheelFile
-from nab_provider.metadata import parse_metadata
+from nab_provider.metadata import WheelMetadata, parse_metadata
 from nab_provider.policy import BuildPolicy, DecisionOrder
 from nab_provider.provider import Provider
 from nab_provider.sources.vcs_admission import UnsupportedVcsError
@@ -195,8 +196,6 @@ def test_old_artifact_priority_cannot_change_the_package_version() -> None:
         wheel_package(), wheel_package("b", tag="cp312-cp312-manylinux_2_17_x86_64")
     )
     consumer = target()
-
-    assert consumer.tags is not None
 
     expected = {
         str(package.name): package.version
@@ -479,6 +478,18 @@ def test_alignment_builds_only_the_release_needed_on_the_new_target(
     middle = make_wheel("1", package="middle")
     wheel = make_wheel("1", package="lib")
     source = make_sdist("2", package="lib")
+
+    def build_lib(
+        _port: FakeFetchPort,
+        package: str,
+        version: str,
+        url: str,
+        _hashes: tuple[tuple[str, str], ...],
+        _config: None,
+    ) -> WheelMetadata:
+        assert (package, version, url) == ("lib", "2", source.url)
+        return parse_metadata(make_metadata(package, version))
+
     port = make_coordinator(
         listings={"a": [a], "b": [b], "middle": [middle], "lib": [wheel, source]},
         metadata_by_url={
@@ -488,7 +499,7 @@ def test_alignment_builds_only_the_release_needed_on_the_new_target(
             wheel.url + ".metadata": make_metadata("lib", "1"),
         },
         sdist_pkg_info="Metadata-Version: 2.2\nName: lib\nVersion: 2\nDynamic: Requires-Python\n",
-        build_sdist=lambda *_: parse_metadata(make_metadata("lib", "2")),
+        build_sdist=build_lib,
     )
 
     result = resolve_with_coordinator(
@@ -789,9 +800,10 @@ def test_previous_lock_only_prepares_the_selected_release(
     assert seen == {older.filename}
     assert port.calls_to("request_metadata")
     assert result.target_results[0].lock is not None
-    assert result.target_results[0].lock.pins["a"].wheels[0].hashes == (
-        ("sha256", "b" * 64),
-    )
+    pin = result.target_results[0].lock.pins["a"]
+    assert isinstance(pin, IndexPin)
+    (selected,) = pin.wheels
+    assert selected.hashes == (("sha256", "b" * 64),)
 
 
 def conditional_prior() -> LockPreferences:
@@ -808,7 +820,7 @@ def conditional_prior() -> LockPreferences:
 
 def changed_registry(case: str) -> FakeFetchPort:
     """Serve current declarations independently of the old lock's artifacts."""
-    a_wheels = []
+    a_files: list[WheelFile | SdistFile] = []
     metadata: dict[str, str] = {}
     for version in ("1", "2", "3"):
         wheel = make_wheel(
@@ -819,7 +831,8 @@ def changed_registry(case: str) -> FakeFetchPort:
         )
         if case == "removed" and version == "1":
             continue
-        a_wheels.append(wheel)
+
+        a_files.append(wheel)
         dependencies = [f"b=={version}"]
         requires_python = None
         if version == "1":
@@ -836,15 +849,12 @@ def changed_registry(case: str) -> FakeFetchPort:
             provides_extra=("new",) if version == "3" else (),
         )
 
-    a_files: list[WheelFile | SdistFile] = list(a_wheels)
     if case == "yanked":
-        a_files = append_yanked_file(
-            list(a_wheels[1:]), a_wheels[0], reason="withdrawn"
-        )
+        a_files = append_yanked_file(a_files[1:], a_files[0], reason="withdrawn")
 
-    listings = {"a": a_files}
+    listings: dict[str, list[WheelFile | SdistFile]] = {"a": a_files}
     for package in ("b", "bonus", "unrelated"):
-        files = []
+        files: list[WheelFile | SdistFile] = []
         for version in ("1", "2", "3"):
             wheel = make_wheel(version, package=package, hashes=(("sha256", "c" * 64),))
             files.append(wheel)
@@ -923,10 +933,10 @@ def test_changed_inputs_recheck_current_choices(case: str) -> None:
     for result in reused.target_results:
         assert result.lock is not None
         for pin in result.lock.pins.values():
+            assert isinstance(pin, IndexPin)
+            assert pin.wheels
             assert all(
-                wheel.url is not None
-                and not wheel.url.startswith("https://old.example/")
-                for wheel in pin.wheels
+                not wheel.url.startswith("https://old.example/") for wheel in pin.wheels
             )
 
     if case in {"metadata", "source"}:

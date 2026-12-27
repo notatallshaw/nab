@@ -9,18 +9,12 @@ from __future__ import annotations
 
 import itertools
 import json
-import sys
 from collections import Counter
 from functools import reduce
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+from unittest.mock import create_autospec
 
 import pytest
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib  # type: ignore[no-redef]
-
 from packaging.markers import InvalidMarker, Marker
 from packaging.pylock import Package, PackageWheel
 from packaging.utils import canonicalize_name
@@ -29,6 +23,8 @@ from packaging.version import Version
 from nab_markersets.conversions import PreparedMarkerSets
 from nab_markersets.errors import IntractableMarkerSet
 from nab_markersets.markersets import DecisionStore, MarkerSet, union_markers
+from nab_project import toml_io
+from nab_project._compat import override
 from nab_project.lockfile import disjointness
 from nab_project.lockfile._emission import forks, markers, projection
 from nab_project.lockfile._emission.markers import (
@@ -40,7 +36,7 @@ from nab_project.lockfile._emission.markers import (
     pinned_env_rows,
 )
 from nab_project.lockfile._emission.projection import _emission_scope
-from nab_project.lockfile.coverage import CoverageError
+from nab_project.lockfile.coverage import CoverageError, validate_marker_coverage
 from nab_project.lockfile.disjointness import (
     DisjointnessError,
     validate_marker_disjointness,
@@ -54,6 +50,7 @@ from nab_project.lockfile.model import (
     WheelArtifact,
 )
 from nab_project.lockfile.pylock import build_pylock, render_lock
+from nab_provider.targets.environment import marker_environment
 from nab_provider.targets.markers import IntractableMarkerError
 from nab_provider.targets.model import (
     ResolveTarget,
@@ -62,11 +59,14 @@ from nab_provider.targets.selectors import (
     environment_declaration,
 )
 from nab_provider.targets.tags import PlatformSpec
+from nab_test_support.lockfiles import named_packages, string, tables
 
 from ..data import DATA_DIR
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from nab_test_support.lockfiles import Table
 
 
 def _target(python_version: str, platform: str = "linux_x86_64") -> ResolveTarget:
@@ -129,13 +129,12 @@ def _span_lock(order: Sequence[ResolveTarget] | None = None) -> LockInput:
     return LockInput(targets=targets, environments=list(_ENVS))
 
 
-def _emitted(lock_input: LockInput) -> dict[str, dict[str, Any]]:
-    data = tomllib.loads(render_lock(lock_input))
-    return {p["name"]: p for p in data["packages"]}
+def _emitted(lock_input: LockInput) -> dict[str, Table]:
+    return named_packages(toml_io.loads(render_lock(lock_input)))
 
 
-def _marker_of(lock_input: LockInput, name: str) -> str | None:
-    return _emitted(lock_input)[name].get("marker")
+def _marker_of(lock_input: LockInput, name: str) -> str:
+    return string(_emitted(lock_input)[name], "marker")
 
 
 class TestEmittedMarker:
@@ -178,7 +177,8 @@ class TestEmittedMarker:
 
 class TestEnvironmentsRows:
     def test_environments_rows_unchanged(self) -> None:
-        data = tomllib.loads(render_lock(_span_lock()))
+        data = toml_io.loads(render_lock(_span_lock()))
+
         assert data["environments"] == [str(m) for m in _ENVS]
 
 
@@ -273,8 +273,10 @@ class TestSelectionBudgetRefusal:
     ) -> None:
         """Four free names is 2**4 selections, which the scaled guard allows."""
         monkeypatch.setattr(disjointness, "_MAX_SELECTIONS", _SCALED_SELECTIONS)
-        data = tomllib.loads(render_lock(self._lock(4)))
-        assert sorted(p["version"] for p in data["packages"]) == ["1.0", "2.0"]
+        data = toml_io.loads(render_lock(self._lock(4)))
+        versions = [string(package, "version") for package in tables(data, "packages")]
+
+        assert sorted(versions) == ["1.0", "2.0"]
 
     def test_pair_over_the_budget_refuses(
         self, monkeypatch: pytest.MonkeyPatch
@@ -369,7 +371,8 @@ def ungated(monkeypatch: pytest.MonkeyPatch) -> None:
     layer through the public entry point. These tests disable that check to
     exercise the simplification layer.
     """
-    monkeypatch.setattr(projection, "validate_marker_coverage", lambda *_, **__: None)
+    unchecked = create_autospec(validate_marker_coverage, return_value=None)
+    monkeypatch.setattr(projection, "validate_marker_coverage", unchecked)
 
 
 def _non_covering_lock() -> LockInput:
@@ -482,8 +485,9 @@ class TestEmissionScope:
     @pytest.mark.usefixtures("ungated")
     def test_uninhabited_lock_still_emits(self) -> None:
         rows = [Marker('sys_platform == "linux" and sys_platform == "win32"')]
-        data = tomllib.loads(render_lock(self._with_environments(rows)))
-        assert [p["name"] for p in data["packages"]] == ["foo"]
+        data = toml_io.loads(render_lock(self._with_environments(rows)))
+
+        assert [p["name"] for p in tables(data, "packages")] == ["foo"]
 
     def test_uninhabited_rows_do_not_get_past_the_coverage_gate(self) -> None:
         rows = [Marker('sys_platform == "linux" and sys_platform == "win32"')]
@@ -609,12 +613,16 @@ class TestFreeMembershipFinalization:
         emitted = MarkerSet.from_marker(str(result))
         names = sorted({*set_a, *set_b, *set_c})
         for flags in itertools.product((False, True), repeat=len(names)):
-            extras = {name for name, flag in zip(names, flags, strict=True) if flag}
+            extras = frozenset(
+                name for name, flag in zip(names, flags, strict=True) if flag
+            )
             expected = bool(extras.intersection(reached)) and not extras.intersection(
                 co_members
             )
             for target in targets:
-                env = {**target.marker_env, "extras": extras}
+                env = target.env_with_membership()
+                env["extras"] = extras
+
                 assert source.evaluate(env) == expected
                 assert emitted.evaluate(env) == expected
 
@@ -704,17 +712,19 @@ class TestFinalizeMemo:
 def test_single_entry_names_skip_handoff_preparation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    prepared: list[Marker] = []
+    prepared: list[str | Marker] = []
 
     class ObservedOwner(PreparedMarkerSets):
         __slots__ = ()
 
-        def prepare(self, marker: Marker) -> MarkerSet:
+        @override
+        def prepare(self, marker: str | Marker) -> MarkerSet:
             prepared.append(marker)
             return super().prepare(marker)
 
     monkeypatch.setattr(projection, "PreparedMarkerSets", ObservedOwner)
     emitted = build_pylock(_span_lock())
+
     assert any(package.marker is not None for package in emitted.packages)
     assert prepared == []
 
@@ -734,7 +744,8 @@ def test_finalized_sets_reach_sorted_validation_only_within_their_build(
             super().__init__()
             owners.append(self)
 
-        def convert(self, marker: Marker | None) -> MarkerSet:
+        @override
+        def convert(self, marker: str | Marker) -> MarkerSet:
             before = len(calls)
             result = super().convert(marker)
             validations.append((self, len(calls) - before))
@@ -756,6 +767,7 @@ def test_finalized_sets_reach_sorted_validation_only_within_their_build(
     lock_input = LockInput(targets=targets, environments=[_row(windows), _row(linux)])
     for _ in range(2):
         emitted = build_pylock(lock_input)
+
         assert [str(package.version) for package in emitted.packages] == ["1.0", "2.0"]
         for package, target in zip(emitted.packages, (windows, linux), strict=True):
             assert package.marker is not None
@@ -931,7 +943,6 @@ class TestEmissionStore:
         seen: list[DecisionStore | None] = []
         real_simplify = MarkerSet.simplify
         real_equivalent = MarkerSet.equivalent_within
-        real_coverage = projection.validate_marker_coverage
 
         def recording_simplify(
             self: MarkerSet, *, within: MarkerSet, store: DecisionStore | None = None
@@ -959,7 +970,7 @@ class TestEmissionStore:
             uses_implementation_version: bool | None = None,
         ) -> None:
             seen.append(store)
-            real_coverage(
+            validate_marker_coverage(
                 targets,
                 environments=environments,
                 requested_targets=requested_targets,
@@ -1184,13 +1195,12 @@ class TestFactoringReachesEmission:
 def environment_disjunctions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """Collect the target groups passed to environment-marker validation."""
     calls: list[tuple[str, ...]] = []
-    original = forks.env_disjunction
 
     def record(
         texts: Sequence[str], rows: tuple[Mapping[str, str], ...] | None
     ) -> Marker:
         calls.append(tuple(texts))
-        return original(texts, rows)
+        return env_disjunction(texts, rows)
 
     monkeypatch.setattr(forks, "env_disjunction", record)
     return calls
@@ -1238,9 +1248,10 @@ class TestEnvironmentMarkerReuse:
             environments=[_row(left), _row(right)],
         )
         emitted = _emitted(lock)
+
         assert "marker" not in emitted["common"]
         for name in ("foo", "bar"):
-            marker = Marker(emitted[name]["marker"])
+            marker = Marker(string(emitted[name], "marker"))
             assert marker.evaluate(left.marker_env)
             assert not marker.evaluate(right.marker_env)
         assert len(environment_disjunctions) == 2
@@ -1356,16 +1367,18 @@ def test_build_variants_share_equivalent_install_contexts(
             ),
             other.label: TargetLock(other, pins, package_gates={"foo": members}),
         },
-        dependency_groups=["alpha", "beta"],
+        dependency_groups=("alpha", "beta"),
     )
 
     lock = build_pylock(inputs)
+
     for target in (base, other):
+        environment = marker_environment(target.marker_env)
         for group in ("alpha", "beta"):
             assert [
                 package.name
                 for package, _wheel in lock.select(
-                    environment=dict(target.marker_env),
+                    environment=environment,
                     tags=target.tags.ordered,
                     dependency_groups=[group],
                 )

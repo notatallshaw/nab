@@ -7,7 +7,7 @@ from collections.abc import Sequence
 import pytest
 from packaging.markers import Marker, UndefinedComparison
 
-from nab_markersets.markersets import DecisionStore, MarkerSet
+from nab_markersets.markersets import DecisionStore, MarkerSet, variable_names
 from nab_project.lockfile import coverage, pylock
 from nab_project.lockfile._emission import markers as emission_markers
 from nab_project.lockfile._emission import projection
@@ -125,11 +125,10 @@ def test_omitted_flag_queries_rows_but_explicit_false_does_not(
     rows, flag = emission_markers.prepare_environment_rows(markers)
     assert not flag
     queried: list[Marker] = []
-    original = coverage.variable_names
 
     def observed(marker: Marker) -> frozenset[str]:
         queried.append(marker)
-        return original(marker)
+        return variable_names(marker)
 
     monkeypatch.setattr(coverage, "variable_names", observed)
     coverage.validate_marker_coverage([], environments=markers, environment_sets=rows)
@@ -162,8 +161,7 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
         },
         environments=markers,
     )
-    snapshots: list[tuple[Sequence[Marker], Sequence[MarkerSet], bool]] = []
-    original = projection.validate_marker_coverage
+    snapshots: list[Sequence[MarkerSet]] = []
 
     def observed(
         targets: Sequence[ResolveTarget],
@@ -176,8 +174,8 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
     ) -> None:
         assert environment_sets is not None
         assert uses_implementation_version is mirrored
-        snapshots.append((environments, environment_sets, uses_implementation_version))
-        original(
+        snapshots.append(environment_sets)
+        coverage.validate_marker_coverage(
             targets,
             environments=environments,
             requested_targets=requested_targets,
@@ -189,5 +187,6 @@ def test_build_passes_its_own_row_snapshot_to_coverage(
     monkeypatch.setattr(projection, "validate_marker_coverage", observed)
     pylock.build_pylock(lock)
     pylock.build_pylock(lock)
+
     assert len(snapshots) == 2
-    assert snapshots[0][1] is not snapshots[1][1]
+    assert snapshots[0] is not snapshots[1]
