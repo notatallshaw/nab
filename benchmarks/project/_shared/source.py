@@ -27,6 +27,11 @@ def _is_hex_digest(value: object, lengths: set[int]) -> bool:
     )
 
 
+def is_sha256(value: object) -> TypeGuard[str]:
+    """Check the lowercase hexadecimal form used in benchmark reports."""
+    return _is_hex_digest(value, {64})
+
+
 def valid_source(value: object) -> TypeGuard[SourceState]:
     """Check a recorded checkout, including runs with local changes."""
     if not isinstance(value, dict) or value.keys() != SourceState.__required_keys__:
@@ -39,7 +44,7 @@ def valid_source(value: object) -> TypeGuard[SourceState]:
         return False
     if commit is not None and not _is_hex_digest(commit, {40, 64}):
         return False
-    if diff_hash is not None and not _is_hex_digest(diff_hash, {64}):
+    if diff_hash is not None and not is_sha256(diff_hash):
         return False
 
     return dirty is True or (commit is not None and diff_hash is None)

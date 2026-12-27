@@ -18,7 +18,6 @@ import json
 import statistics
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
@@ -62,7 +61,15 @@ from ._shared.host import (
     parse_requires_matching_host,
     parse_target_marker_environment,
 )
-from ._shared.paths import is_portable_path_component
+from ._shared.json import json_sha256
+from ._shared.paths import (
+    duplicates,
+    is_portable_path_component,
+    legacy_strategy,
+    scenario_file,
+    split_selector,
+    standard_files_in,
+)
 from ._shared.scenario import (
     prepare_for_host,
     scenario_cutoff,
@@ -77,7 +84,6 @@ SCENARIOS_DIR = BENCHMARKS_DIR / "scenarios"
 RESULTS_DIR = BENCHMARKS_DIR / "canary_results"
 CANARY_MANIFEST = BENCHMARKS_DIR / "canary.toml"
 CANARY_MANIFEST_SCHEMA = 1
-_LEGACY_STRATEGY_SUFFIXES = ("-lowest", "-lowest-direct")
 
 
 class CanaryCase(NamedTuple):
@@ -166,12 +172,7 @@ class CanaryRecord(TypedDict):
 
 def scenario_input_hash(scenario_name: str, scenario: dict[str, object]) -> str:
     """Hash the selected source and its complete executable TOML definition."""
-    encoded = json.dumps(
-        {"scenario": scenario_name, "definition": scenario},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
+    return json_sha256({"scenario": scenario_name, "definition": scenario})
 
 
 def scenario_execution_hash(
@@ -179,12 +180,9 @@ def scenario_execution_hash(
     effective_settings: CanarySettings | None,
 ) -> str:
     """Hash the source input together with the effective host-dependent policy."""
-    encoded = json.dumps(
-        {"input_hash": input_hash, "effective_settings": effective_settings},
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
+    return json_sha256(
+        {"input_hash": input_hash, "effective_settings": effective_settings}
+    )
 
 
 def _target_manifest(target: ResolveTarget) -> _Target:
@@ -302,8 +300,6 @@ def load_canary_manifest(path: Path | None = None) -> list[CanaryCase]:
         raise _SelectionError(msg)
 
     cases: list[CanaryCase] = []
-    seen_scenarios: set[str] = set()
-    duplicate_scenarios: set[str] = set()
     for index, raw_case in enumerate(raw_cases):
         if not isinstance(raw_case, dict) or set(raw_case) != {
             "scenario",
@@ -329,13 +325,10 @@ def load_canary_manifest(path: Path | None = None) -> list[CanaryCase]:
             )
             raise _SelectionError(msg) from exc
         cases.append(CanaryCase(scenario, resolution))
-        if scenario in seen_scenarios:
-            duplicate_scenarios.add(scenario)
-        seen_scenarios.add(scenario)
-    if duplicate_scenarios:
-        msg = "canary manifest contains duplicate scenarios: " + ", ".join(
-            sorted(duplicate_scenarios)
-        )
+
+    repeated = duplicates(case.scenario for case in cases)
+    if repeated:
+        msg = "canary manifest contains duplicate scenarios: " + ", ".join(repeated)
         raise _SelectionError(msg)
     return cases
 
@@ -357,21 +350,6 @@ def parse_canary_case(spec: str) -> CanaryCase:
     return CanaryCase(scenario, resolution)
 
 
-def _retired_selector_replacement(spec: str) -> str | None:
-    """Translate a deleted clone selector to its current form."""
-    if ":" not in spec:
-        return None
-    stem, name = spec.split(":", 1)
-    for suffix, resolution in (
-        ("-lowest-direct", ResolutionStrategy.LOWEST_DIRECT),
-        ("-lowest", ResolutionStrategy.LOWEST),
-    ):
-        if stem.endswith(suffix):
-            canonical_stem = stem.removesuffix(suffix)
-            return f"{canonical_stem}:{name}@{resolution.value}"
-    return None
-
-
 def _result_directory_label(value: str) -> str:
     """Validate a user-provided results-directory label."""
     if not is_portable_path_component(value):
@@ -388,21 +366,6 @@ def _result_directory(label: str) -> Path:
         msg = f"results directory for {label!r} must be a direct child of RESULTS_DIR"
         raise _SelectionError(msg)
     return candidate
-
-
-def _scenario_file(toml_stem: str) -> Path:
-    """Return a top-level TOML path contained by the scenarios directory."""
-    if not is_portable_path_component(toml_stem):
-        msg = (
-            f"scenario file stem must use a portable ASCII filename, got {toml_stem!r}"
-        )
-        raise _SelectionError(msg)
-    scenarios_dir = SCENARIOS_DIR.resolve()
-    toml_path = (scenarios_dir / f"{toml_stem}.toml").resolve()
-    if not toml_path.is_relative_to(scenarios_dir):
-        msg = f"scenario file {toml_stem!r} resolves outside SCENARIOS_DIR"
-        raise _SelectionError(msg)
-    return toml_path
 
 
 def _validate_selected_execution_fields(
@@ -477,8 +440,7 @@ def _load_selection(
         msg = f"{label} not found: {', '.join(repr(spec) for spec in missing)}"
         raise _SelectionError(msg)
 
-    counts = Counter(case.label for case in cases)
-    duplicate_labels = sorted(label for label, count in counts.items() if count > 1)
+    duplicate_labels = duplicates(case.label for case in cases)
     if duplicate_labels:
         msg = (
             "scenario names must be unique across selected files; duplicate(s): "
@@ -515,67 +477,45 @@ def _load_selection(
     return found_scenarios
 
 
-def _check_result_directory(
-    parser: argparse.ArgumentParser,
-    label: str,
-) -> None:
+def _checked_directory(parser: argparse.ArgumentParser, label: str) -> Path:
     try:
-        _result_directory(label)
-    except _SelectionError as exc:
+        directory = _result_directory(label)
+    except (OSError, _SelectionError) as exc:
         parser.error(str(exc))
 
-
-def _summary_path(parser: argparse.ArgumentParser, label: str) -> Path:
-    try:
-        out_dir = _result_directory(label)
-    except _SelectionError as exc:
-        parser.error(str(exc))
-    return out_dir / f"canary_{int(time.time())}.json"
+    return directory
 
 
 def find_scenario(spec: str) -> dict[str, object] | None:
-    """Locate a canonical scenario by name or qualified ``stem:name``."""
-    replacement = _retired_selector_replacement(spec)
-    if replacement is not None:
+    """Find the first matching name, or read the selected file for stem:name."""
+    selection = split_selector(spec)
+    if selection is None:
+        return _find_by_name(spec)
+
+    stem, name = selection
+    if retired := legacy_strategy(stem):
+        canonical, resolution = retired
+        replacement = f"{canonical}:{name}@{resolution}"
         msg = f"retired strategy-clone selector {spec!r}; use {replacement!r}"
         raise _SelectionError(msg)
-    if ":" in spec:
-        if (
-            len(spec) >= 3
-            and spec[0].isalpha()
-            and spec[1] == ":"
-            and spec[2] in {"/", "\\"}
-        ):
-            msg = f"scenario file stem must use a portable ASCII filename, got {spec!r}"
-            raise _SelectionError(msg)
-        toml_stem, name = spec.split(":", 1)
-        toml_path = _scenario_file(toml_stem)
-        if not toml_path.is_file():
-            return None
 
-        data = load_path(toml_path)
-        return require_table(data[name], spec) if name in data else None
+    path = scenario_file(SCENARIOS_DIR, stem)
+    if not path.is_file():
+        return None
 
+    data = load_path(path)
+    return require_table(data[name], spec) if name in data else None
+
+
+def _find_by_name(spec: str) -> dict[str, object] | None:
     matches: list[tuple[str, dict[str, object]]] = []
-    entries = sorted(SCENARIOS_DIR.glob("*.toml"))
-    clones = [
-        entry.name
-        for entry in entries
-        if entry.stem.endswith(_LEGACY_STRATEGY_SUFFIXES)
-    ]
-    if clones:
-        msg = "legacy strategy-clone scenario files are not supported: " + ", ".join(
-            clones
-        )
-        raise _SelectionError(msg)
-    for entry in entries:
-        if entry.stem.startswith("universal"):
-            continue
-        toml_file = _scenario_file(entry.stem)
+    for entry in standard_files_in(SCENARIOS_DIR):
+        toml_file = scenario_file(SCENARIOS_DIR, entry.stem)
         data = load_path(toml_file)
         if spec in data:
             definition = require_table(data[spec], f"{toml_file.stem}:{spec}")
             matches.append((toml_file.stem, definition))
+
     if not matches:
         return None
     if len(matches) > 1:
@@ -681,6 +621,34 @@ class _Arguments(argparse.Namespace):
     scenario: list[str] | None
 
 
+def _selected_cases(
+    parser: argparse.ArgumentParser, args: _Arguments
+) -> list[tuple[CanaryCase, dict[str, object]]]:
+    specs = args.scenario
+    if args.scenarios_list is not None:
+        try:
+            lines = args.scenarios_list.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            parser.error(
+                f"cannot read scenario list {args.scenarios_list} ({exc.strerror})"
+            )
+        except UnicodeDecodeError:
+            parser.error(f"scenario list {args.scenarios_list} contains invalid UTF-8")
+        specs = [line.strip() for line in lines if line.strip()]
+
+    try:
+        cases = (
+            load_canary_manifest()
+            if specs is None
+            else [parse_canary_case(spec) for spec in specs]
+        )
+        selected = _load_selection(cases)
+    except (OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+
+    return selected
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the selected cases and save their report for one checkout."""
     parser = argparse.ArgumentParser(description="Run canary benchmark")
@@ -702,32 +670,16 @@ def main(argv: list[str] | None = None) -> None:
     source = get_git_source_state()
     commit = args.commit or source["commit"] or "no-git"
 
-    specs = args.scenario
-    if args.scenarios_list is not None:
-        try:
-            lines = args.scenarios_list.read_text(encoding="utf-8").splitlines()
-        except OSError as exc:
-            parser.error(
-                f"cannot read scenario list {args.scenarios_list} ({exc.strerror})"
-            )
-        except UnicodeDecodeError:
-            parser.error(f"scenario list {args.scenarios_list} contains invalid UTF-8")
-        specs = [line.strip() for line in lines if line.strip()]
-
-    try:
-        cases = (
-            load_canary_manifest()
-            if specs is None
-            else [parse_canary_case(spec) for spec in specs]
-        )
-        cases_to_run = _load_selection(cases)
-    except (TypeError, ValueError) as exc:
-        parser.error(str(exc))
-
+    cases_to_run = _selected_cases(parser, args)
     host = BenchmarkHost.current(WALL_TIMEOUT_S)
 
-    out_dir = RESULTS_DIR / commit
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = _checked_directory(parser, commit)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        parser.error(
+            f"cannot create canary results directory {out_dir} ({exc.strerror})"
+        )
 
     print(f"\n=== Canary benchmark, commit={commit}, runs={args.runs} ===")
     print(
@@ -740,7 +692,6 @@ def main(argv: list[str] | None = None) -> None:
         f"{'max_dec':>8}"
     )
     print("-" * 110)
-    _check_result_directory(parser, commit)
 
     summary_all: dict[str, CanaryRecord] = {}
     for case, scenario in cases_to_run:
@@ -759,18 +710,15 @@ def main(argv: list[str] | None = None) -> None:
         )
         identity = canary_v2_identity(case, scenario, resolution)
         input_hash = scenario_input_hash(identity.scenario, identity.definition)
-        effective_settings = runs_data[0]["settings"] if runs_data else None
+        settings = runs_data[0]["settings"] if runs_data else None
         summary_all[label] = {
             "contract_version": CANARY_CONTRACT_VERSION,
             "scenario": identity.scenario,
             "source": source,
             "input_hash": input_hash,
-            "execution_hash": scenario_execution_hash(
-                input_hash,
-                effective_settings,
-            ),
+            "execution_hash": scenario_execution_hash(input_hash, settings),
             "input": identity.definition,
-            "effective_settings": effective_settings,
+            "effective_settings": settings,
             "runs": runs_data,
             "summary": summary,
         }
@@ -796,7 +744,8 @@ def main(argv: list[str] | None = None) -> None:
         )
         raise SystemExit(1)
 
-    out_file = _summary_path(parser, commit)
+    # The directory may have changed while the scenarios ran.
+    out_file = _checked_directory(parser, commit) / f"canary_{int(time.time())}.json"
     with out_file.open("x", encoding="utf-8") as f:
         f.write(json.dumps(summary_all, indent=2) + "\n")
     print(f"\nResults: {out_file}")

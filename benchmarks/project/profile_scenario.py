@@ -24,6 +24,7 @@ from nab_provider.provider import ResolutionStrategy
 
 from . import scenarios as sc
 from ._shared.config import parse_unsupported_reason, validate_scenario_settings
+from ._shared.paths import legacy_strategy, scenario_file, split_selector
 from ._shared.scenario import prepare_for_host
 
 if TYPE_CHECKING:
@@ -35,21 +36,19 @@ if TYPE_CHECKING:
 
 
 def find_scenario(spec: str) -> tuple[str, dict[str, object]]:
-    if ":" in spec:
-        toml_stem, name = spec.split(":", 1)
-        for suffix, resolution in (
-            ("-lowest-direct", "lowest-direct"),
-            ("-lowest", "lowest"),
-        ):
-            if toml_stem.endswith(suffix):
-                canonical = toml_stem.removesuffix(suffix)
-                msg = (
-                    f"strategy-clone selector {spec!r} was retired; use "
-                    f"{canonical}:{name} --resolution {resolution}"
-                )
-                raise SystemExit(msg)
+    """Read the named scenario from its file or the first matching standard file."""
+    selection = split_selector(spec)
+    if selection is not None:
+        toml_stem, name = selection
+        if retired := legacy_strategy(toml_stem):
+            canonical, resolution = retired
+            msg = (
+                f"strategy-clone selector {spec!r} was retired; use "
+                f"{canonical}:{name} --resolution {resolution}"
+            )
+            raise SystemExit(msg)
 
-        toml_path = sc.SCENARIOS_DIR / f"{toml_stem}.toml"
+        toml_path = scenario_file(sc.SCENARIOS_DIR, toml_stem)
         try:
             data = load_path(toml_path)
         except FileNotFoundError as exc:
@@ -95,6 +94,7 @@ def build_inputs(
 
 
 def report(name: str, data: StandardRun) -> None:
+    """Print the verdict, elapsed time and search counts for the profile."""
     stats = data["stats"]
     state = "OK" if data["result"]["success"] else f"FAIL {data['result']['error']}"
     print(
@@ -111,6 +111,7 @@ class _Arguments(argparse.Namespace):
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Run one scenario and optionally print the functions with the most self time."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", help="bare name or toml_stem:name")
     parser.add_argument(
@@ -133,7 +134,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         name, scenario = find_scenario(args.scenario)
         inputs = build_inputs(name, scenario, resolution_override, host=None)
-    except (TypeError, ValueError) as exc:
+    except (OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
 
     if not args.cprofile:
