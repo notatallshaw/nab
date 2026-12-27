@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 import pytest
 from packaging.version import Version
 
@@ -40,7 +42,7 @@ def _build_port(
         make_metadata("pkg", "1.0", dependency, requires_python=requires_python)
     )
     return make_coordinator(
-        [make_sdist()], sdist_pkg_info=pkg_info, build_sdist=lambda *_args: built
+        [make_sdist()], sdist_pkg_info=pkg_info, build_sdist=Mock(return_value=built)
     )
 
 

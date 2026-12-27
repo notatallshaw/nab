@@ -1094,7 +1094,7 @@ def extend_with_extras(
 
 
 def find_sdist(
-    versions: list[tuple[Version, DistFile]],
+    versions: Sequence[tuple[Version, DistFile]],
     version: Version,
 ) -> SdistFile | None:
     """Find an sdist for a version, preferring gzip-tar over legacy ZIP."""

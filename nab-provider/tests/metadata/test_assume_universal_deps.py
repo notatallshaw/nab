@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from packaging.version import Version
@@ -534,7 +535,7 @@ def test_dynamic_sdist_build_hint_repairs_the_effective_policy(scope: str) -> No
     port = make_coordinator(
         [make_sdist()],
         sdist_pkg_info=_DYNAMIC_PKG_INFO,
-        build_sdist=lambda *_args: built,
+        build_sdist=Mock(return_value=built),
     )
     entry = pkg_override("pkg<2", build_policy=BuildPolicy.NEVER)
     package_overrides = (entry,) if scope == "package" else ()
@@ -615,7 +616,7 @@ def test_no_usable_same_version_metadata_falls_back_to_explicit_build(
     port = make_coordinator(
         [*wheels, make_sdist()],
         sdist_pkg_info=_DYNAMIC_PKG_INFO,
-        build_sdist=lambda *_args: built,
+        build_sdist=Mock(return_value=built),
     )
     provider = Provider(
         port,
@@ -729,7 +730,7 @@ def test_assumed_metadata_does_not_leak_into_strict_provider(mechanism: str) -> 
         port = make_coordinator(
             [make_sdist()],
             sdist_pkg_info=_DYNAMIC_PKG_INFO,
-            build_sdist=lambda *_args: built,
+            build_sdist=Mock(return_value=built),
         )
     assumed = Provider(
         port,

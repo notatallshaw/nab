@@ -11,8 +11,10 @@ from unittest.mock import patch
 import pytest
 from packaging.ranges import VersionRange
 from packaging.specifiers import SpecifierSet
+from packaging.tags import Tag
 from packaging.version import Version
 
+from nab_provider._compat import override
 from nab_provider._provider.listings import candidate_views
 from nab_provider._provider.listings.candidate_views import CandidatePreparation
 from nab_provider._provider.listings.record_counts import RecordCounter
@@ -39,6 +41,7 @@ from ..declared_target import target
 
 
 class _RejectingTags(TagSet):
+    @override
     def accepts(self, wheel_filename: str) -> bool:
         return False
 
@@ -213,7 +216,7 @@ def test_cache_hit_does_not_walk_every_file_again(
     calls = 0
     original = TagSet.accepts_tags
 
-    def count(tags: TagSet, group: frozenset) -> bool:
+    def count(tags: TagSet, group: frozenset[Tag]) -> bool:
         nonlocal calls
         calls += 1
         return original(tags, group)
@@ -278,6 +281,7 @@ def test_same_wheel_metadata_is_evaluated_for_each_target() -> None:
 
 def test_custom_provider_filter_keeps_its_matching_semantics() -> None:
     class FirstOnly(Provider):
+        @override
         def filter_distributions(
             self, normalized: str, files: Sequence[WheelFile | SdistFile]
         ) -> list[tuple[Version, DistFile]]:
@@ -365,6 +369,7 @@ def test_record_counts_index_only_queries_needing_bounds(
 
 def test_custom_cache_can_filter_without_populating_native_entries() -> None:
     class Uncached(ListingFilterCache):
+        @override
         def filtered(
             self,
             package: str,

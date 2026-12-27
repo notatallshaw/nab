@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from packaging.specifiers import SpecifierSet
@@ -57,7 +58,7 @@ def test_source_python_admission(
         ),
     )
     coordinator = make_coordinator(
-        materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None)
+        materialize=Mock(return_value=SourceMaterialization(tmp_path, metadata, None))
     )
     provider = Provider(
         coordinator,
@@ -105,7 +106,7 @@ def test_archive_reuse_checks_the_source_policy_and_target(tmp_path: Path) -> No
         name="foo", version=Version("1"), requires_python=SpecifierSet(">=3.12")
     )
     coordinator = make_coordinator(
-        materialize=lambda *_: SourceMaterialization(tmp_path, metadata, None)
+        materialize=Mock(return_value=SourceMaterialization(tmp_path, metadata, None))
     )
     shared: ArchiveMaterializations = {}
 

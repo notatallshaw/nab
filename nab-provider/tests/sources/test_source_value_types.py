@@ -5,9 +5,10 @@ from __future__ import annotations
 import copy
 import inspect
 import pickle
+from collections.abc import Hashable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple, Protocol
 
 import pytest
 from packaging.requirements import Requirement
@@ -40,6 +41,17 @@ CUTOFF = datetime(2026, 1, 1, tzinfo=timezone.utc)
 LATER_CUTOFF = datetime(2026, 2, 1, tzinfo=timezone.utc)
 
 
+class _SourceRecord(Protocol):
+    """Constructor fields shared by provider records and index requests."""
+
+    @classmethod
+    def record_fields(cls) -> tuple[str, ...]: ...
+
+
+# Metadata makes a source materialization the only unhashable case.
+_SourceFields = tuple[Hashable | WheelMetadata, ...]
+
+
 class Case(NamedTuple):
     """One value type and the field values the tests drive it through.
 
@@ -50,10 +62,10 @@ class Case(NamedTuple):
     fields the comparison and the hash skip.
     """
 
-    cls: type[HashableRecord]
-    base: tuple[Any, ...]
-    alt: tuple[Any, ...]
-    defaults: dict[str, Any]
+    cls: type[HashableRecord | VcsClone | VcsRequest]
+    base: _SourceFields
+    alt: _SourceFields
+    defaults: dict[str, str | bool | None]
     keyword_only: frozenset[str] = frozenset()
     hashable: bool = True
     uncompared: frozenset[str] = frozenset()
@@ -254,25 +266,27 @@ CASES = [
 VALUE_TYPES = [pytest.param(case, id=case.cls.__name__) for case in CASES]
 
 
-def _build(case: Case, values: tuple[Any, ...]) -> Any:
-    """Construct ``case.cls`` from ``values``, every field passed by name."""
-    return case.cls(**dict(zip(case.cls.__match_args__, values, strict=True)))
+def _build(
+    cls: type[_SourceRecord],
+    values: _SourceFields,
+    *,
+    keyword_only: frozenset[str] | None = None,
+) -> _SourceRecord:
+    """Pass all constructor fields by name, or only those the caller must name."""
+    fields = dict(zip(cls.record_fields(), values, strict=True))
+    if keyword_only is None:
+        return cls(**fields)
+
+    leading = [value for name, value in fields.items() if name not in keyword_only]
+    return cls(*leading, **{name: fields[name] for name in keyword_only})
 
 
-def _build_positionally(case: Case, values: tuple[Any, ...]) -> Any:
-    """Construct ``case.cls`` positionally, naming only its keyword-only fields."""
-    fields = dict(zip(case.cls.__match_args__, values, strict=True))
-    leading = [value for name, value in fields.items() if name not in case.keyword_only]
-
-    return case.cls(*leading, **{name: fields[name] for name in case.keyword_only})
-
-
-def _vary(base: tuple[Any, ...], alt: tuple[Any, ...], index: int) -> tuple[Any, ...]:
+def _vary(base: _SourceFields, alt: _SourceFields, index: int) -> _SourceFields:
     """Return ``base`` with field ``index`` taken from ``alt``."""
     return (*base[:index], alt[index], *base[index + 1 :])
 
 
-def _compared(case: Case, values: tuple[Any, ...]) -> tuple[Any, ...]:
+def _compared(case: Case, values: _SourceFields) -> _SourceFields:
     """Return ``values`` less the fields the comparison and the hash skip."""
     return tuple(
         value
@@ -287,13 +301,13 @@ def test_init_takes_the_declared_fields_in_order(case: Case) -> None:
     names = list(parameters)
 
     assert names[0] == "self"
-    assert tuple(names[1:]) == case.cls.__match_args__
+    assert tuple(names[1:]) == case.cls.__match_args__ == case.cls.record_fields()
 
-    instance = _build(case, case.base)
+    instance = _build(case.cls, case.base)
     for name, value in zip(case.cls.__match_args__, case.base, strict=True):
         assert getattr(instance, name) == value
 
-    assert _build_positionally(case, case.base) == instance
+    assert _build(case.cls, case.base, keyword_only=case.keyword_only) == instance
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
@@ -323,34 +337,40 @@ def test_init_carries_exactly_the_expected_defaults(case: Case) -> None:
 @pytest.mark.parametrize("case", VALUE_TYPES)
 def test_equality_reads_every_compared_field(case: Case) -> None:
     """Two values differing only in a skipped field are still equal."""
-    assert _build(case, case.base) == _build(case, case.base)
+    instance = _build(case.cls, case.base)
+
+    assert instance == _build(case.cls, case.base)
 
     for index, name in enumerate(case.cls.__match_args__):
-        varied = _build(case, _vary(case.base, case.alt, index))
+        varied = _build(case.cls, _vary(case.base, case.alt, index))
+
         if name in case.uncompared:
-            assert _build(case, case.base) == varied, name
+            assert instance == varied, name
         else:
-            assert _build(case, case.base) != varied, name
+            assert instance != varied, name
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
 def test_hash_is_the_compared_field_tuple(case: Case) -> None:
-    instance = _build(case, case.base)
+    instance = _build(case.cls, case.base)
     if not case.hashable:
         # One field is itself unhashable, so hashing the field tuple raises.
         with pytest.raises(TypeError):
             hash(instance)
         return
 
-    assert hash(instance) == hash(_compared(case, case.base))
-    assert len({instance, _build(case, case.base)}) == 1
+    original = hash(instance)
+
+    assert original == hash(_compared(case, case.base))
+    assert len({instance, _build(case.cls, case.base)}) == 1
 
     for index, name in enumerate(case.cls.__match_args__):
-        varied = hash(_build(case, _vary(case.base, case.alt, index)))
+        varied = hash(_build(case.cls, _vary(case.base, case.alt, index)))
+
         if name in case.uncompared:
-            assert hash(instance) == varied, name
+            assert original == varied, name
         else:
-            assert hash(instance) != varied, name
+            assert original != varied, name
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
@@ -360,50 +380,48 @@ def test_repr_names_every_field_in_order(case: Case) -> None:
         for name, value in zip(case.cls.__match_args__, case.base, strict=True)
     )
 
-    assert repr(_build(case, case.base)) == f"{case.cls.__qualname__}({body})"
+    assert repr(_build(case.cls, case.base)) == f"{case.cls.__qualname__}({body})"
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
 def test_a_write_reaches_only_a_declared_field(case: Case) -> None:
-    instance = _build(case, case.base)
+    instance = _build(case.cls, case.base)
     first = case.cls.__match_args__[0]
 
     setattr(instance, first, case.alt[0])
     assert getattr(instance, first) == case.alt[0]
 
     with pytest.raises(AttributeError):
-        instance.not_a_field = 1  # type: ignore[attr-defined]
+        setattr(instance, f"not_{first}", 1)
 
     assert not hasattr(instance, "__dict__")
-    assert tuple(sorted(case.cls.__match_args__)) == tuple(sorted(case.cls.__slots__))
+    assert sorted(case.cls.__match_args__) == sorted(case.cls.__slots__)
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
 def test_a_shallow_copy_restores_every_field(case: Case) -> None:
-    instance = _build(case, case.base)
+    instance = _build(case.cls, case.base)
 
     assert copy.copy(instance) == instance
 
 
 @pytest.mark.parametrize("case", VALUE_TYPES)
 def test_deep_copying_and_pickling_restore_every_field(case: Case) -> None:
-    instance = _build(case, case.base)
+    instance = _build(case.cls, case.base)
 
     assert copy.deepcopy(instance) == instance
     assert pickle.loads(pickle.dumps(instance)) == instance  # noqa: S301
 
 
 def test_a_positional_pattern_binds_the_declared_order() -> None:
-    bound: tuple[object, ...] = ()
     match LocalSource("pkg", "/a/b", editable=True, subdirectory="sub"):
-        case LocalSource(name, path, editable, subdirectory):
-            bound = (name, path, editable, subdirectory)
-
-    assert bound == ("pkg", "/a/b", True, "sub")
+        case LocalSource("pkg", "/a/b", True, "sub"):
+            return
+        case _:
+            pytest.fail("positional pattern did not match the declared field order")
 
 
 def test_local_version_exception_preserves_the_published_metadata() -> None:
-
     bound = Requirement('Google_Provider[api]>=23.1; python_version >= "3"')
     untouched = Requirement("index-package>=2")
     direct = Requirement("google-provider @ https://example.invalid/source.tar.gz")
@@ -415,6 +433,7 @@ def test_local_version_exception_preserves_the_published_metadata() -> None:
     )
 
     selected = local.dependency_metadata(metadata, {"google-provider"})
+
     assert selected.requires_dist == [
         Requirement('Google_Provider[api]; python_version >= "3"'),
         untouched,

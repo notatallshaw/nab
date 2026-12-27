@@ -37,7 +37,8 @@ class _TrackedFloat(float):
 def test_encoding_keeps_sparse_candidate_identities(
     specifier: str, live_only: bool, expected: set[int]
 ) -> None:
-    provider = Provider(make_coordinator())
+    port = make_coordinator()
+    provider = Provider(port)
     search = YankSearchProvider.from_requirements(
         provider,
         lambda: provider,
@@ -64,7 +65,7 @@ def test_encoding_keeps_sparse_candidate_identities(
     assert {token for token in range(6) if token in encoded} == expected
     assert [search.identify(candidate) for candidate in candidates] == [1, 2, 3, 4]
     assert not search.catalogue.facts
-    assert not search.catalogue.provider.coordinator.calls_to("request_metadata")
+    assert not port.calls_to("request_metadata")
 
 
 @pytest.mark.parametrize("root_pin", [True, False])

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from nab_provider._compat import override
 from nab_provider.errors import SdistHashMismatchError
 from nab_provider.index.files import SdistFile, WheelFile
 from nab_provider.index.listing import ListingDiagnostics
@@ -197,6 +198,7 @@ class TestListingsAndRequests:
         class _ReadOnPublish(dict[str, object]):
             """Classify the page the instant its listing slot becomes readable."""
 
+            @override
             def __setitem__(self, key: str, value: object) -> None:
                 super().__setitem__(key, value)
                 assert idx.get_listing(key) == []
