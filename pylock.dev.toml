@@ -2822,7 +2822,8 @@ marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_gro
 requires-python = ">=3.10"
 dependencies = [
     { name = "hpack" },
-    { name = "hyperframe" },
+    { name = "hyperframe", version = "6.1.0" },
+    { name = "hyperframe", version = "6.2.0" },
 ]
 index = "https://pypi.org/simple/"
 
@@ -3107,7 +3108,7 @@ sha256 = "02d0899527760efe18011944f882df4970943b4cdff7b5a0ba7fed43a576ef98"
 [[packages]]
 name = "hyperframe"
 version = "6.1.0"
-marker = "\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups"
+marker = "(\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups) and python_version == \"3.10\""
 requires-python = ">=3.9"
 index = "https://pypi.org/simple/"
 
@@ -3128,6 +3129,31 @@ size = 13007
 
 [packages.wheels.hashes]
 sha256 = "b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5"
+
+[[packages]]
+name = "hyperframe"
+version = "6.2.0"
+marker = "((python_version == \"3.11\" or python_version == \"3.12\") and (\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups)) or ((python_version == \"3.13\" or python_version == \"3.14\" or python_version == \"3.15\") and (\"crosshair\" in dependency_groups or \"hatch-test\" in dependency_groups or \"http-backends\" in dependency_groups or \"mypy\" in dependency_groups or \"pyrefly\" in dependency_groups or \"pyright\" in dependency_groups or \"tests\" in dependency_groups or \"ty\" in dependency_groups or \"type-common\" in dependency_groups or \"types\" in dependency_groups or \"zuban\" in dependency_groups))"
+requires-python = ">=3.11"
+index = "https://pypi.org/simple/"
+
+[packages.sdist]
+name = "hyperframe-6.2.0.tar.gz"
+upload-time = 2026-12-20T15:47:00.558131+00:00
+url = "https://files.pythonhosted.org/packages/90/be/9d9fb776e6789acec43efbc0b22b311fc5390397712d1c55ed4036dbd4b2/hyperframe-6.2.0.tar.gz"
+size = 34490
+
+[packages.sdist.hashes]
+sha256 = "80a5e52b7efc9c70297820a50cf413effc0c64be2a3c8debbb8a9d9a7c24e84f"
+
+[[packages.wheels]]
+name = "hyperframe-6.2.0-py3-none-any.whl"
+upload-time = 2026-12-20T15:46:59.244305+00:00
+url = "https://files.pythonhosted.org/packages/3c/9b/fdd8ecd75ecb096ca69ee56962c0cf6a91cf4e6f20a1c3a9c6e524bc54b0/hyperframe-6.2.0-py3-none-any.whl"
+size = 15029
+
+[packages.wheels.hashes]
+sha256 = "85989d88c5a03aefbd2188baabf662dd7940f8039d4d8196ebd69b36958f9046"
 
 [[packages]]
 name = "hypothesis"
@@ -9815,7 +9841,7 @@ sha256 = "9a2cfe932f33a4807a3ea050456425e3fc0c54f47871e4a43b896bdb16b9d180"
 
 [tool.nab]
 nab-version = "0.0.36.dev0"
-created-at = 2026-12-27T09:47:35.879609+00:00
+created-at = 2026-12-28T14:39:50.802117+00:00
 command-line = [
     "nab",
     "lock",
@@ -9844,6 +9870,7 @@ command-line = [
     "release",
     "dists",
     "--no-emit-workspace",
+    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -9861,6 +9888,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "75d6c0a36c0029731ad120e7c2507960aaa1f05997a624f00cdcaf5e59a6f758"
-selection-inputs-sha256 = "d82db363c9f369e0acd90a24148adf5d1ec615ba4b489bc1ff4cbc5f6fccb559"
-contents-sha256 = "d1cc3c96045a3f36f54a3bf8131ec827848f811fdacc74920ccf15fe01680bfa"
+all-inputs-sha256 = "431127c1ebae4356b43ffb8a39f4a4ddbc558891205c6a42565466e2496e26a1"
+selection-inputs-sha256 = "382d934b5028807641aef4c510bf3841468762d5e7443d246a7b0ec21f513831"
+contents-sha256 = "fe867613dedcc43ebcd29db839ebf1278a6af269ec546d402b82e939bcdd12df"
