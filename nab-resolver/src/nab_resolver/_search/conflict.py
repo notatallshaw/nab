@@ -113,7 +113,9 @@ def conflict_resolution(
                 resolver.stats.incompatibilities_learned += 1
                 resolver.observer.on_learned(conflict)
 
-            backjump_target = _backjump_level(resolver, satisfier, previous_level)
+            backjump_target = _backjump_level(
+                resolver, conflict, satisfier, previous_level
+            )
             if backjump_target == 0:
                 break
 
@@ -173,14 +175,13 @@ def conflict_resolution(
 
 def _backjump_level(
     resolver: Resolver[PackageType, VersionType],
+    conflict: Incompatibility[PackageType, VersionType],
     satisfier: Assignment[PackageType, VersionType],
     previous_level: int,
 ) -> int:
     """Undo the last satisfier while keeping the other satisfied terms."""
     solution = resolver.solution
-
-    # Leave short searches and jumps to the root alone. Use the same
-    # conflict threshold as the other targeted backtracking heuristic.
+    pending = resolver.pending_targeted_backtrack
     if (
         resolver.stats.conflicts >= resolver.TARGETED_BT_MIN_CONFLICTS
         and previous_level > 1
@@ -192,6 +193,21 @@ def _backjump_level(
         before_package = first.decision_level - 1
         if before_package > 2 * previous_level:
             return before_package
+    elif (
+        pending
+        and previous_level > 1
+        and satisfier.is_decision
+        and satisfier.decision_level == solution.decision_level
+        and any(
+            term.package != satisfier.package and term.package in pending
+            for term in conflict.terms
+        )
+    ):
+        # Keep the work that preceded this package. Later decisions may
+        # have to change to allow the next version.
+        first = solution.assignments_for(satisfier.package)[0]
+        if previous_level < first.decision_level < satisfier.decision_level:
+            return first.decision_level
 
     if satisfier.is_decision and previous_level >= satisfier.decision_level:
         return satisfier.decision_level - 1
