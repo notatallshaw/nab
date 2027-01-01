@@ -31,6 +31,8 @@ from .lookahead import flush_pending_blocks
 from .metadata_resolver import refuse_url_dep
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from packaging.version import Version
 
     from nab_resolver.types import RangeProtocol
@@ -51,7 +53,7 @@ def choose_extra_version(
     """Try releases in the base package's preferred order.
 
     BACKTRACK skips releases that omit a transitive extra. Direct requests use
-    ``_pick_for_user_extra`` to report a missing extra on the selected release.
+    the selected release unless narrowing excluded every provider of the extra.
     """
     _, _, normalized = provider.split_and_normalize(base)
     version_list = provider.fetch_versions(base)
@@ -72,48 +74,64 @@ def choose_extra_version(
         admit_range = version_range
     else:
         admit_range = version_range & base_range
-    candidates = list(admit_range.filter(all_versions))
+
+    # A decision is exact. A user pin alone can still admit local versions.
+    selected = provider.solution_decisions.get(normalized)
+    if selected is not None and base_range == VersionRange.singleton(selected):
+        remaining = admit_range.filter((selected,))
+    else:
+        remaining = admit_range.filter(all_versions)
 
     if provider.wants_lowest(normalized):
-        candidates.reverse()
+        # Reversing the filtered order preserves fallback pre-release ordering.
+        remaining = reversed(list(remaining))
 
-    chosen, unreadable = _pick_in_mode(provider, base, extra, candidates)
+    chosen, candidates, unreadable = _pick_in_mode(provider, base, extra, remaining)
     declared_outside: Version | None = None
-    if chosen is not None and (normalized, extra) in provider.root_extras:
-        chosen, declared_outside = _pick_for_user_extra(
-            provider, base, extra, chosen, candidates, all_versions
+    if chosen is not None:
+        is_user = (normalized, extra) in provider.root_extras
+        if not is_user or provider.extras_mode == ExtrasMode.WARN:
+            return chosen
+
+        # Only a missing extra can require checking releases outside the search.
+        # An exact match avoids normalizing every name for every requested extra.
+        if len(candidates) == len(all_versions):
+            return chosen
+        if extra in provider.metadata_cache[normalized, chosen].provides_extra:
+            return chosen
+
+        candidates.extend(remaining)
+        declared_outside = _declaring_version_outside(
+            provider, base, extra, candidates, all_versions
         )
+        if declared_outside is None:
+            return chosen
 
     # Enumerate pre-releases too: default filtering buffers a pre-release
     # behind any matching final and would drop one that the base's bounds
     # exclude, so it would never be recorded and the proxy would keep a
     # permanent NO_VERSIONS clause past the backjump lifting the base
     # decision.  Membership below is bounds-only, so the blocks stay sound.
-    if (
-        chosen is None
-        and base_range is not None
-        and (
-            excluded_by_base := [
-                v
-                for v in version_range.filter(all_versions, prereleases=True)
-                if v not in base_range
-            ]
-        )
+    if base_range is not None and (
+        excluded_by_base := [
+            v
+            for v in version_range.filter(all_versions, prereleases=True)
+            if v not in base_range
+        ]
     ):
         _record_base_range_blocks(
             provider, package, normalized, base_range, excluded_by_base
         )
-    if chosen is None:
-        _record_extra_reason(
-            provider,
-            package,
-            admit_range,
-            all_versions,
-            candidates,
-            unreadable,
-            declared_outside=declared_outside,
-        )
-    return chosen
+    _record_extra_reason(
+        provider,
+        package,
+        admit_range,
+        all_versions,
+        candidates,
+        unreadable,
+        declared_outside=declared_outside,
+    )
+    return None
 
 
 def _record_extra_reason(
@@ -162,26 +180,16 @@ def _pick_in_mode(
     provider: Provider,
     base: str,
     extra: str,
-    candidates: list[Version],
-) -> tuple[Version | None, list[MetadataBlock]]:
-    """Pick a candidate honoring ``ExtrasMode``, and say what was unreadable.
-
-    Fetches base metadata so an extraction failure (unparseable PKG-INFO,
-    a disallowed sdist build, or no metadata source at all) skips the
-    candidate rather than raising later, when the proxy refetches the base
-    to expand the extra. This applies to user-requested extras too, since
-    the proxy always needs the base metadata. BACKTRACK mode additionally
-    checks ``Provides-Extra`` for transitive extras.
-
-    The second return value carries one record per candidate skipped for
-    an unreadable metadata source, which tells a proxy that found nothing
-    apart from one whose candidates simply do not declare the extra.
-    """
+    remaining: Iterator[Version],
+) -> tuple[Version | None, list[Version], list[MetadataBlock]]:
+    """Stop at the first usable release and keep attempted versions for diagnostics."""
     _, _, normalized = provider.split_and_normalize(base)
     is_user = (normalized, extra) in provider.root_extras
     backtrack = provider.extras_mode == ExtrasMode.BACKTRACK
     unreadable: list[MetadataBlock] = []
-    for version in candidates:
+    candidates: list[Version] = []
+    for version in remaining:
+        candidates.append(version)
         cached = provider.invalid_metadata_message(normalized, version)
         if cached is not None:
             unreadable.append(MetadataBlock(cached))
@@ -194,40 +202,23 @@ def _pick_in_mode(
             continue
 
         if is_user or not backtrack:
-            return version, unreadable
+            return version, candidates, unreadable
 
         metadata = provider.metadata_cache.get((normalized, version))
         if metadata is None or extra in metadata.normalized_extras():
-            return version, unreadable
+            return version, candidates, unreadable
 
-    return None, unreadable
+    return None, candidates, unreadable
 
 
-def _pick_for_user_extra(
+def _declaring_version_outside(
     provider: Provider,
     base: str,
     extra: str,
-    chosen: Version,
     candidates: list[Version],
     all_versions: list[Version],
-) -> tuple[Version | None, Version | None]:
-    """Keep or drop ``chosen`` when the root asked for ``extra``.
-
-    A root extra pins the first in-range version even when that version
-    lacks the extra, so the miss is reported against it rather than
-    against an older version that declares it.  The exception is a range
-    the search narrowed off every version declaring the extra: reporting
-    no version there leaves a clause the search can backjump on.  The
-    check runs against the root requirement's range intersected with the
-    user's constraint, so the answer follows the index rather than the
-    metadata fetched so far.
-
-    Returns the version to offer and, where the narrowing is what lost the
-    extra, the newest version outside the search that declares it.
-    """
-    if provider.extras_mode == ExtrasMode.WARN:
-        return chosen, None
-
+) -> Version | None:
+    """Find a release to report when only a backjump can restore the extra."""
     _, _, normalized = provider.split_and_normalize(base)
     root_range = provider.root_requirements.get(normalized, VersionRange.full())
     constraint = provider.constraints.get(normalized)
@@ -237,20 +228,17 @@ def _pick_for_user_extra(
     admitted = set(candidates)
     outside = [v for v in root_range.filter(all_versions) if v not in admitted]
     if not outside:
-        return chosen, None
+        return None
 
     if any(version_provides_extra(provider, base, extra, v) for v in candidates):
-        return chosen, None
+        return None
 
     # Declared outside the narrowed range but not inside it: the
     # narrowing is what lost the extra, so let it be backjumped away.
-    declaring = next(
+    return next(
         (v for v in outside if version_provides_extra(provider, base, extra, v)),
         None,
     )
-    if declaring is not None:
-        return None, declaring
-    return chosen, None
 
 
 def version_provides_extra(

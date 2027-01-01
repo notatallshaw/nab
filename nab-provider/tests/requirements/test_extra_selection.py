@@ -445,6 +445,24 @@ class TestExtraSelection:
             "3.0"
         )
 
+    def test_selected_base_already_declares_the_extra(self) -> None:
+        provider = self._user_extra_provider(ExtrasMode.ERROR_USER)
+        selected = Version("2.0")
+        provider.receive_partial_solution_hint(
+            {"foo": VersionRange.singleton(selected)}, {"foo": selected}
+        )
+
+        choice = provider.choose_version("foo[security]", VersionRange.full())
+
+        assert choice == selected
+        assert provider.stats.get_dependencies_calls == 1
+
+        # A backjump can make the newer version available again.
+        provider.receive_partial_solution_hint({}, {})
+        assert provider.choose_version("foo[security]", VersionRange.full()) == Version(
+            "3.0"
+        )
+
     def test_user_extra_keeps_the_first_version_when_the_root_excludes_it(self) -> None:
         """A root range with no provider of its own stays the user's error.
 
