@@ -10,7 +10,7 @@ import pytest
 from nab_resolver._compat import override
 from nab_resolver.errors import ResolutionError, ResolutionLimitError
 from nab_resolver.ranges import Range
-from nab_resolver.resolver import Resolver
+from nab_resolver.resolver import Reschedule, Resolver
 from nab_resolver.types import RangeProtocol, RootRequirement
 
 from ..solver_fixtures import DictProvider, Graph
@@ -203,3 +203,70 @@ def test_prepare_can_refresh_a_pending_priority() -> None:
     assert ordered == ["first", "last", "middle"]
     assert ranked.count("last") == 2
     assert ranked.count("middle") == 1
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_reschedule_keeps_decisions_and_refreshes_priorities(*, dynamic: bool) -> None:
+    full = Range[int].full()
+    roots = {"first": full, "lib": full, "middle": full, "last": full}
+    graph: Graph = {
+        "first": {1: {}},
+        "lib": {2: {}, 1: {}},
+        "middle": {1: {"lib": Range.singleton(1)}},
+        "last": {1: {}},
+    }
+    requests: list[str] = []
+
+    class Provider(DictProvider):
+        waiting = False
+
+        @override
+        def prioritize(
+            self,
+            package: str,
+            version_range: RangeProtocol[int],
+            conflict_counts: Mapping[str, int],
+            culprit_counts: Mapping[str, int] | None = None,
+        ) -> int:
+            return 0 if self.waiting and package == "last" else 1
+
+        @override
+        def is_ready(self, package: str) -> bool:
+            return not self.waiting or package != "lib"
+
+    provider = Provider(graph)
+
+    async def prepare(
+        package: str, allowed: RangeProtocol[int]
+    ) -> Reschedule[str] | None:
+        requests.append(package)
+        if package == "lib" and not provider.waiting:
+            assert 2 in allowed
+            provider.waiting = True
+            return Reschedule(["last"])
+
+        return None
+
+    resolver = Resolver(
+        provider, availability_generation=(lambda: 0) if dynamic else None
+    )
+    solution = asyncio.run(resolver.solve_async(roots, prepare=prepare))
+
+    assert requests == ["first", "lib", "last", "middle", "lib"]
+    assert solution.pins == dict.fromkeys(roots, 1)
+    assert resolver.stats.decisions == 5
+    assert resolver.stats.backjumps == 0
+
+
+def test_rescheduling_uses_the_round_budget() -> None:
+    provider = DictProvider({"app": {1: {}}})
+    resolver = Resolver(provider, max_iterations=2)
+
+    async def prepare(package: str, allowed: RangeProtocol[int]) -> Reschedule[str]:
+        return Reschedule()
+
+    with pytest.raises(ResolutionLimitError):
+        asyncio.run(resolver.solve_async({"app": Range.full()}, prepare=prepare))
+
+    assert resolver.stats.rounds == 2
+    assert resolver.stats.decisions == 1  # Only the virtual root.

@@ -54,7 +54,7 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable, Iterator
+    from collections.abc import Generator, Hashable
 
     from ._search.partial_solution import Assignment
     from .types import DecisionPriority
@@ -62,6 +62,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_MAX_ITERATIONS",
     "BaseProvider",
+    "Reschedule",
     "Resolver",
     "ResolverObserver",
     "ResolverProvider",
@@ -71,13 +72,25 @@ __all__ = [
 
 DEFAULT_MAX_ITERATIONS = 200_000
 
+
+class Reschedule(Generic[PackageType]):
+    """Ask an asynchronous solve to rank the pending packages again."""
+
+    __slots__ = ("changed",)
+
+    def __init__(self, changed: Iterable[PackageType] = ()) -> None:
+        """Refresh the current package and any other keys in ``changed``."""
+        self.changed = changed
+
+
 _Ranges = Mapping[PackageType, RangeProtocol[VersionType]]
 _Requirements = (
     _Ranges[PackageType, VersionType]
     | Sequence[RootRequirement[PackageType, VersionType]]
 )
 _Prepare = Callable[
-    [PackageType, RangeProtocol[VersionType]], Awaitable[Iterable[PackageType] | None]
+    [PackageType, RangeProtocol[VersionType]],
+    Awaitable[Iterable[PackageType] | Reschedule[PackageType] | None],
 ]
 
 
@@ -897,19 +910,37 @@ class Resolver(Generic[PackageType, VersionType]):
 
         If the wait changed the priority of other packages, return their
         keys so the next decision scan can refresh them. Otherwise return
-        ``None``. The selected package and its allowed range stay fixed.
+        ``None``. Both answers commit to the selected package and range.
+
+        Return :class:`Reschedule` to skip this choice and refresh its priority.
+        The next round can pick the same package again. Each attempt counts
+        toward ``max_iterations``, even when no version was chosen.
 
         Preparation may repeat after a backjump. Keep dependency answers stable
         throughout the search. Exceptions and cancellation propagate to the
         caller. Use a separate resolver for each concurrent solve.
         """
-        for package, allowed in self._decisions(requirements, constraints):
+        decisions = self._decisions(requirements, constraints)
+        reschedule: bool | None = None
+        while True:
+            try:
+                package, allowed = decisions.send(reschedule)
+            except StopIteration:
+                break
+
             # Another solve would reset the decisions suspended at this await.
             self._preparing = True
             try:
                 changed = await prepare(package, allowed)
-                if changed is not None:
-                    self.solution.mark_for_rescan(changed)
+                reschedule = None
+                if changed is None:
+                    continue
+
+                if isinstance(changed, Reschedule):
+                    reschedule = True
+                    self.solution.mark_for_rescan((package,))
+                    changed = changed.changed
+                self.solution.mark_for_rescan(changed)
             finally:
                 self._preparing = False
 
@@ -919,7 +950,7 @@ class Resolver(Generic[PackageType, VersionType]):
         self,
         requirements: _Requirements[PackageType, VersionType],
         constraints: _Ranges[PackageType, VersionType] | None,
-    ) -> Iterator[tuple[PackageType, RangeProtocol[VersionType]]]:
+    ) -> Generator[tuple[PackageType, RangeProtocol[VersionType]], bool | None, None]:
         """Pause before each version choice, retaining the search across waits."""
         if self._preparing:
             message = "Use a separate resolver while another solve awaits preparation"
@@ -986,7 +1017,10 @@ class Resolver(Generic[PackageType, VersionType]):
                 return
 
             allowed = decide.prepare_choice(self, next_package, hinted_provider)
-            yield next_package, allowed
+            reschedule = yield next_package, allowed
+            if reschedule is True:
+                continue
+
             changed_package = self._decide_next(next_package, allowed)
 
         exceeded_message = f"Resolution exceeded {self.max_iterations} iterations"

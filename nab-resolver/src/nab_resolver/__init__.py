@@ -12,9 +12,9 @@ between 0.0.x releases. Other module paths are internal.
     nab_resolver.ranges     IntegerRangeMembership, Range
     nab_resolver.proofs     DependencyCause, dependency_terms, external_clauses,
                             select_dependency_causes
-    nab_resolver.resolver   BaseProvider, DEFAULT_MAX_ITERATIONS, Resolver,
-                            ResolverObserver, ResolverProvider, ResolverStats,
-                            Solution
+    nab_resolver.resolver   BaseProvider, DEFAULT_MAX_ITERATIONS, Reschedule,
+                            Resolver, ResolverObserver, ResolverProvider,
+                            ResolverStats, Solution
     nab_resolver.result     IncompleteSelectionError, dependency_origins,
                             walk_selected
     nab_resolver.root       ROOT, RootPackage
