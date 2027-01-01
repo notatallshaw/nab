@@ -4,11 +4,11 @@ from __future__ import annotations
 
 __lazy_modules__ = (
     "itertools",
+    "nab_provider.ranges",
     "nab_provider.targets.boundaries",
     "nab_provider.targets.markers",
     "nab_provider.targets.model",
     "nab_resolver.errors",
-    "packaging.ranges",
     "packaging.utils",
 )
 
@@ -17,10 +17,10 @@ from collections import defaultdict
 from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
-from packaging.ranges import VersionRange
 from packaging.utils import canonicalize_name
 
 from nab_candidates.records import HashableRecord
+from nab_provider.ranges import PARSED_VERSIONS, VersionRange, add_range
 from nab_provider.targets.boundaries import (
     MicroBoundaries,
     NonIntervalMarkerError,
@@ -84,17 +84,8 @@ def _group_package_ranges(
             continue
 
         name = str(canonicalize_name(req.name))
-        # A bare requirement enters without arbitrary-string admission, so
-        # subset and equality checks stay consistent with algebra-derived
-        # full-bounded terms. The accumulator identity keeps admission, so
-        # === literals survive their first intersection.
-        previous = ranges.get(name, VersionRange.full())
-        term = (
-            req.specifier.to_range()
-            if req.specifier
-            else VersionRange.full(admit_arbitrary=False)
-        )
-        ranges[name] = previous & term
+        term = req.specifier.to_range() if req.specifier else PARSED_VERSIONS
+        add_range(ranges, name, term)
         sources[name].append(str(req))
     return ranges, sources
 
