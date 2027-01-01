@@ -19,18 +19,18 @@ is a worked example in the docs:
 This release supports the import paths below. They can change between 0.0.x releases, so pin the
 version you tested.
 
-| Module                     | Supported names                                                                                                              |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `nab_resolver.resolver`    | `Resolver`, `ResolverProvider`, `BaseProvider`, `ResolverObserver`, `ResolverStats`, `Solution`, `DEFAULT_MAX_ITERATIONS`    |
-| `nab_resolver.root`        | `ROOT`, `RootPackage`                                                                                                        |
-| `nab_resolver.priority`    | `compute_tier`                                                                                                               |
-| `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                            |
-| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeFactory`, `RangeProtocol`, `DecisionPriority`    |
-| `nab_resolver.proofs`      | `DependencyCause`, `dependency_terms`, `external_clauses`, `select_dependency_causes`                                        |
-| `nab_resolver.result`      | `IncompleteSelectionError`, `dependency_origins`, `walk_selected`                                                            |
-| `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError` |
-| `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                       |
-| `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                 |
+| Module                     | Supported names                                                                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `nab_resolver.resolver`    | `Resolver`, `ResolverProvider`, `BaseProvider`, `ResolverObserver`, `ResolverStats`, `Solution`, `Reschedule`, `DEFAULT_MAX_ITERATIONS` |
+| `nab_resolver.root`        | `ROOT`, `RootPackage`                                                                                                                   |
+| `nab_resolver.priority`    | `compute_tier`                                                                                                                          |
+| `nab_resolver.ranges`      | `Range`, `IntegerRangeMembership`                                                                                                       |
+| `nab_resolver.types`       | `RootRequirement`, `Term`, `Incompatibility`, `IncompatibilityCause`, `RangeFactory`, `RangeProtocol`, `DecisionPriority`               |
+| `nab_resolver.proofs`      | `DependencyCause`, `dependency_terms`, `external_clauses`, `select_dependency_causes`                                                   |
+| `nab_resolver.result`      | `IncompleteSelectionError`, `dependency_origins`, `walk_selected`                                                                       |
+| `nab_resolver.errors`      | `ResolutionError`, `ResolutionTerminatedError`, `ResolutionLimitError`, `ResolutionInvariantError`, `ResolutionStalledError`            |
+| `nab_resolver.diagnostics` | `DiagnosticMessage`, `Suggestion`, `error_message`, `suggestion_lines`                                                                  |
+| `nab_resolver.testing`     | `ProviderScenario`, `ProviderConformanceError`, `check_provider`, `check_provider_scenarios`                                            |
 
 Import the names you need from their modules. Importing `nab_resolver` alone loads no submodules.
 `nab_resolver._search` contains the internal search phases and can change in any release.

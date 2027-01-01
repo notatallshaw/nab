@@ -29,6 +29,7 @@ SUPPORTED_API = {
     "nab_resolver.resolver": {
         "BaseProvider",
         "DEFAULT_MAX_ITERATIONS",
+        "Reschedule",
         "Resolver",
         "ResolverObserver",
         "ResolverProvider",

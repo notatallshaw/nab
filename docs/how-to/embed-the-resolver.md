@@ -201,6 +201,16 @@ key in an iterable from `prepare`. The next scan can ask the provider to rank ju
 packages again. For example, prioritizing a missing project can expose a conflict before the
 installer downloads unrelated wheels. Return `None` when priorities have not changed.
 
+If the current package should wait, update its priority or readiness and return
+`nab_resolver.resolver.Reschedule()` from `prepare`. This skips `choose_version` for this round. The
+resolver keeps its earlier decisions and ranks the package again. Pass other package keys in
+`Reschedule(changed)` if their priorities changed too.
+
+For example, a failed metadata read can become irrelevant if another dependency rules out the
+parent. Cache the error, mark the package unready and return `Reschedule()` once. If the same read
+is still required, raise the error. The resolver can pick the package again immediately. Each
+attempt counts toward the round limit.
+
 ### Candidates discovered during resolution
 
 When reading metadata can reveal another candidate, pass `availability_generation` to `Resolver`.
@@ -287,7 +297,7 @@ Import these names from the modules listed below. Import paths and APIs can chan
 releases, so pin the version you tested.
 
 - `nab_resolver.resolver` exports `Resolver`, `ResolverProvider`, `BaseProvider`,
-  `ResolverObserver`, `Solution`, `DEFAULT_MAX_ITERATIONS`.
+  `ResolverObserver`, `ResolverStats`, `Solution`, `Reschedule`, `DEFAULT_MAX_ITERATIONS`.
 - `nab_resolver.root` exports the virtual root `ROOT` and its type, `RootPackage`.
 - `nab_resolver.priority` exports `compute_tier`.
 - `nab_resolver.ranges` exports `Range`, `IntegerRangeMembership`.
