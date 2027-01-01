@@ -70,6 +70,8 @@ def test_normalized_roots_combine_constraints_without_retaining_provider() -> No
             "foo[speed]": SpecifierSet("<2").to_range(),
         },
     )
+
+    assert port.calls_to("request_listing") == [("foo", False)]
     assert set(port.filters) == {"foo"}
     allowed = port.filters["foo"]
     assert allowed("1.5")

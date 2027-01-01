@@ -885,7 +885,7 @@ class Provider:
 
     def _prefetch_root_listings(self) -> None:
         """Request remote roots after publishing their speculative version filters."""
-        remote_roots = []
+        remote_roots: defaultdict[str, list[VersionRange]] = defaultdict(list)
         for package, version_range in self.root_requirements.items():
             _, _, normalized = self.split_and_normalize(package)
             if (
@@ -894,22 +894,24 @@ class Provider:
                 or normalized in self.archive_sources
             ):
                 continue
-            remote_roots.append((normalized, version_range))
+            remote_roots[normalized].append(version_range)
 
         if isinstance(self.coordinator, MetadataPrefetchHints):
-            # Constraints also apply to transitive listings when they arrive.
-            # Only roots start listing requests below.
-            bounds = {
-                name: [constraint] for name, constraint in self.constraints.items()
-            }
-            for normalized, version_range in remote_roots:
-                bounds.setdefault(normalized, []).append(version_range)
+            # Constraints can limit later metadata reads without requesting a listing.
+            bounds = remote_roots.copy()
+            for name, constraint in self.constraints.items():
+                bounds[name].append(constraint)
 
             self.coordinator.set_metadata_prefetch_filters(
                 {name: _prefetch_filter(ranges) for name, ranges in bounds.items()}
             )
 
-        for normalized, _ in remote_roots:
+        # The original declarations already prove the conflict. Do not
+        # start unrelated requests while the solver builds its explanation.
+        if any(required.is_empty for required in self.root_requirements.values()):
+            return
+
+        for normalized in remote_roots:
             self.coordinator.request_listing(normalized)
 
     @property

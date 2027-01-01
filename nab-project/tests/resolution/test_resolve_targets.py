@@ -2083,7 +2083,9 @@ class TestRunPassConflict:
             _settings(coordinator, _no_build()),
             {},
         )
+
         assert not result.success
+        assert not coordinator.calls_to("request_listing")
         assert type(result.error) is ResolutionError
         proof = result.error.incompatibility
         assert proof is not None
