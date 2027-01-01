@@ -644,7 +644,7 @@ sha256 = "184ab6a8b4653ad148ab9bedab2c8b5c79c83736b3a7ece1d5c629780cccbb5b"
 
 [tool.nab]
 nab-version = "0.0.36.dev0"
-created-at = 2026-12-27T09:47:49.708476+00:00
+created-at = 2026-12-28T14:39:57.231696+00:00
 command-line = [
     "nab",
     "lock",
@@ -665,6 +665,6 @@ package-metadata-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "11406ddd9914612589e02fc7bafadf2033ab53155a055d72ea96a3dbe88cada2"
-selection-inputs-sha256 = "4bd7b7d36c691a656c974f58d26a2ced3d4e03be52a99e9a5db69155dad1ec45"
+all-inputs-sha256 = "5c90429495803685393be6ba0d35c934346f5032800147d511eaf3222eb19239"
+selection-inputs-sha256 = "d6f27b2cc99130351cb73c4ea68067b7f3701d98eccc5be41bd9d7f70e644454"
 contents-sha256 = "3def23f5302e5a8cd2fc7b452eb996bde1e39533f3672641922d2d2c50ea98ed"
