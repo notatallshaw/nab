@@ -360,6 +360,45 @@ class TestConflictLearning:
 
 
 class TestMultiLevelConflict:
+    @pytest.mark.parametrize("needs_older", [False, True])
+    def test_repeated_blocker_keeps_unrelated_decisions(
+        self, *, needs_older: bool
+    ) -> None:
+        full = Range[int].full()
+
+        # Several app releases require a newer core. A plugin discovered
+        # after deciding "other" encounters the same conflict.
+        graph: Graph = {
+            "core": {1: {}},
+            "app": {1: {"other": full, "viewer": full}},
+            "other": {1: {}, 2: {}},
+            "viewer": {1: {}, 2: {"peer": full, "plugin": full}},
+            "peer": {1: {}, 2: {}},
+            "plugin": {1: {}, 2: {"core": Range.at_least(2)}},
+        }
+        for i in range(Resolver.CULPRIT_THRESHOLD):
+            graph["app"][i + 2] = {"core": Range.at_least(2)}
+        if needs_older:
+            graph["plugin"][1] = {"peer": Range.singleton(1)}
+
+        log: list[LogEntry] = []
+        resolver = Resolver(DictProvider(graph), observer=DecisionLogObserver(log))
+
+        pins = resolver.resolve({"core": full, "app": full})
+
+        # Preserve the earlier choice of "other", but let the older plugin
+        # constrain its peer before choosing it again.
+        assert pins == {
+            "core": 1,
+            "app": 1,
+            "viewer": 2,
+            "plugin": 1,
+            "other": 2,
+            "peer": 1 if needs_older else 2,
+        }
+        assert log.count(("decide", "other", 2)) == 1
+        assert resolver.stats.conflicts == Resolver.CULPRIT_THRESHOLD + 1
+
     def test_deep_backtracking(self) -> None:
         """A scenario requiring multiple levels of backtracking.
 
