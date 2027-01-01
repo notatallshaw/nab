@@ -19,8 +19,18 @@ if TYPE_CHECKING:
 __all__ = ["VersionRange"]
 
 
+# A bare Python requirement can match any PEP 440 version. Only an
+# explicit literal may request an arbitrary string.
+PARSED_VERSIONS = VersionRange.full(admit_arbitrary=False)
+
 # More exclusions make the requirement harder to read than the original range.
 _MAX_EXCLUSIONS = 3
+
+
+def add_range(ranges: dict[str, VersionRange], name: str, value: VersionRange) -> None:
+    """Intersect a requirement with the constraints already collected for its name."""
+    previous = ranges.get(name)
+    ranges[name] = value if previous is None else previous & value
 
 
 def require_version_range(
@@ -54,7 +64,7 @@ def narrow_over_listing(
     if not selected:
         return DisplayNarrowing(None)
     if len(selected) == len(universe):
-        return DisplayNarrowing(VersionRange.full(admit_arbitrary=False))
+        return DisplayNarrowing(PARSED_VERSIONS)
 
     spelled = _requirement_over_listing(constraint, universe, selected)
     if spelled is not None:

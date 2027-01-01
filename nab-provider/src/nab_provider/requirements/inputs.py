@@ -33,6 +33,7 @@ from .._compat import override
 from ..conflict_kind import EMPTY_MEMBERSHIP_SETS, KIND_EXTRA, MARKER_VARIABLE_FOR_KIND
 from ..errors import ConfigError
 from ..extra_keys import join_extra, split_extra
+from ..ranges import PARSED_VERSIONS, add_range
 from ..sources.vcs_admission import admit_vcs_url
 from .pep508 import MARKER_COMPARISON
 
@@ -223,13 +224,8 @@ def build_resolver_inputs(
             raise NotImplementedError(msg)
 
         name = str(canonicalize_name(req.name))
-        previous = resolver_requirements.get(name, VersionRange.full())
-        term = (
-            req.specifier.to_range()
-            if req.specifier
-            else VersionRange.full(admit_arbitrary=False)
-        )
-        resolver_requirements[name] = previous & term
+        term = req.specifier.to_range() if req.specifier else PARSED_VERSIONS
+        add_range(resolver_requirements, name, term)
         origin = str(req)
         roots.append(_root(name, term, origin))
         if constraint_sources is not None:
@@ -241,9 +237,8 @@ def build_resolver_inputs(
             # A proxy key carries no version, so a second mention would only
             # repeat a line in the failure report.
             if extra_key not in resolver_requirements:
-                proxy = VersionRange.full(admit_arbitrary=False)
-                resolver_requirements[extra_key] = proxy
-                roots.append(_root(extra_key, proxy, origin))
+                resolver_requirements[extra_key] = PARSED_VERSIONS
+                roots.append(_root(extra_key, PARSED_VERSIONS, origin))
 
             root_extras.add((name, canonicalize_name(extra)))
 

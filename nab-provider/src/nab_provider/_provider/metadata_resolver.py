@@ -63,6 +63,7 @@ from ..metadata import (
     parse_metadata,
 )
 from ..policy import BuildPolicy, DistPolicy
+from ..ranges import PARSED_VERSIONS, add_range
 from ..requirements.project import (
     InvalidProjectRequirementError,
     normalize_project_extra,
@@ -1143,7 +1144,7 @@ def _workspace_dependencies(
             continue
 
         bound = _specifier_range(req.specifier, provider.specifier_ranges)
-        deps[child] = deps[child] & bound if child in deps else bound
+        add_range(deps, child, bound)
     return deps
 
 
@@ -2004,8 +2005,7 @@ def _specifier_range(
     canonicalize every version it holds on each lookup.
     """
     if not specifier:
-        # A bare dependency enters the solver without arbitrary-string admission.
-        return VersionRange.full(admit_arbitrary=False)
+        return PARSED_VERSIONS
 
     key = str(specifier)
     cached = ranges.get(key)
@@ -2042,12 +2042,9 @@ def _add_base_dep(
     name = canonicalize_name(req.name)
     dep_range = _specifier_range(req.specifier, specifier_ranges)
 
-    existing = base_deps.get(name)
-    base_deps[name] = dep_range if existing is None else existing & dep_range
+    add_range(base_deps, name, dep_range)
     for dep_extra in sorted(req.extras):
-        base_deps[join_extra(name, dep_extra)] = VersionRange.full(
-            admit_arbitrary=False
-        )
+        base_deps[join_extra(name, dep_extra)] = PARSED_VERSIONS
 
 
 def _add_extra_dep(
@@ -2066,9 +2063,6 @@ def _add_extra_dep(
 
     for extra_name in req_extras:
         edeps = extra_deps_map[extra_name]
-        existing = edeps.get(name)
-        edeps[name] = dep_range if existing is None else existing & dep_range
+        add_range(edeps, name, dep_range)
         for dep_extra in sorted(req.extras):
-            edeps[join_extra(name, dep_extra)] = VersionRange.full(
-                admit_arbitrary=False
-            )
+            edeps[join_extra(name, dep_extra)] = PARSED_VERSIONS

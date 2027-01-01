@@ -37,6 +37,7 @@ from ..extra_keys import split_extra
 from ..index.files import SdistFile, WheelFile
 from ..metadata import intern_version
 from ..policy import DistPolicy, ExtrasMode, MetadataPolicy
+from ..ranges import add_range
 
 __all__ = [
     "Candidate",
@@ -108,12 +109,6 @@ class CandidateMetadata:
         self.provider = provider
         self.dependencies = dependencies
         self.pins = pins
-
-
-def add_range(ranges: dict[str, VersionRange], name: str, value: VersionRange) -> None:
-    """Intersect a requirement with the constraints already collected for its name."""
-    previous = ranges.get(name)
-    ranges[name] = value if previous is None else previous & value
 
 
 class ProviderCandidateCatalogue(
