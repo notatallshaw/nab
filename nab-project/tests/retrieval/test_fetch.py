@@ -3857,6 +3857,14 @@ class TestSdistArchiveHolding:
         ("config", "downloads"),
         [
             (ResolveInputs(build_policy=BuildPolicy.BUILD_REMOTE), 1),
+            (
+                ResolveInputs(
+                    index_overrides={
+                        "pypi": IndexOverride(build_policy=BuildPolicy.BUILD_REMOTE)
+                    }
+                ),
+                1,
+            ),
             (None, 2),
         ],
     )
@@ -3873,6 +3881,34 @@ class TestSdistArchiveHolding:
 
             assert coord.index.get_sdist_archive("pkg", _SDIST_KEY) == archive
             assert route.call_count == downloads
+
+    @pytest.mark.parametrize(
+        ("selector", "keep"),
+        [
+            ("pkg==1", True),
+            ("pkg==2", False),
+            ("other==1", False),
+        ],
+    )
+    @respx.mock
+    def test_package_build_rules_limit_held_archives(
+        self, selector: str, keep: bool
+    ) -> None:
+        config = ResolveInputs(
+            package_overrides=(
+                pkg_override(selector, build_policy=BuildPolicy.BUILD_REMOTE),
+            )
+        )
+        archive = _sdist_bytes()
+        respx.get(_SDIST_URL).respond(content=archive)
+
+        with _coord(build_config=config) as coord:
+            assert coord.request_sdist("pkg", "1.0", _SDIST_URL).wait(timeout=5)
+
+            assert coord.index.get_metadata("pkg", _SDIST_KEY) == _PKG_INFO
+            hold = coord._sdist_archive_hold
+            assert hold is not None
+            assert hold.take("pkg", _SDIST_KEY) == (archive if keep else None)
 
     def test_the_fetcher_loop_drops_what_it_still_holds(self) -> None:
         """Nothing takes from the hold once the loop is gone."""
